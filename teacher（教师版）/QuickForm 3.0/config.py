@@ -95,7 +95,9 @@ DEFAULT_MAX_FILE_SIZE = 20
 
 # API 文件上传默认允许扩展名
 # 用户可在「上传文件设置」中自定义，此为缺省值
-DEFAULT_ALLOWED_EXTENSIONS = 'jpg,jpeg,png,gif,webp,wav,mp3,webm,mp4,txt,pdf,doc,docx,html,htm,xls,xlsx,txt,zip'
+# 注意：不含 html/htm —— 学生附件与任务页面同源托管，允许 HTML 会形成存储型 XSS。
+# 任务页面（教师上传）走 edit_task 里独立的 file/file_2 校验，不受此处影响。
+DEFAULT_ALLOWED_EXTENSIONS = 'jpg,jpeg,png,gif,webp,wav,mp3,webm,mp4,txt,pdf,doc,docx,xls,xlsx,zip'
 
 # 提交去重时间窗（秒）
 # 客户端未提供幂等键时，同一任务下「内容完全相同 + 来源 IP 相同」的提交，

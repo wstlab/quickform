@@ -11,7 +11,7 @@ from datetime import datetime
 from dotenv import load_dotenv
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from flask import Flask, render_template, redirect, url_for, request, flash, jsonify, make_response, send_file, send_from_directory, session
-from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, ForeignKey, text as db_text
+from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, ForeignKey, Boolean, text as db_text
 from sqlalchemy.orm import sessionmaker, relationship, declarative_base
 from flask_login import LoginManager, UserMixin, login_user, login_required, logout_user, current_user
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -81,6 +81,13 @@ def ws_endpoint(ws, task_id_str):
     if not task:
         try:
             ws.send(json.dumps({'error': '任务不存在'}))
+        except Exception:
+            pass
+        return
+    # 任务未公开时，订阅同样要求令牌：/?token=... 或 X-QF-Token 头
+    if not _task_read_allowed(task):
+        try:
+            ws.send(json.dumps({'error': '该任务的数据未公开', 'code': 'task_private'}))
         except Exception:
             pass
         return
@@ -218,6 +225,52 @@ def _content_fingerprint(task_api_id, payload, client_ip):
     return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:48]
 
 
+def generate_read_token():
+    """任务级只读令牌（16 字节随机数的十六进制）"""
+    import secrets as _secrets
+    return _secrets.token_hex(16)
+
+
+def _request_read_token():
+    """从查询参数或请求头取只读令牌"""
+    token = request.args.get('token') or request.args.get('access_token')
+    if not token:
+        token = request.headers.get('X-QF-Token') or request.headers.get('X-QF-Access-Token')
+    return str(token or '').strip()
+
+
+def _task_read_allowed(task):
+    """判断当前请求能否读取该任务的数据与附件。
+
+    规则：已登录教师放行；任务标记为公开放行；否则必须带正确的只读令牌。
+    """
+    if task is None:
+        return False
+    if getattr(current_user, 'is_authenticated', False):
+        return True
+    if getattr(task, 'is_public', True) is not False:
+        return True
+    expected = (task.read_token or '').strip()
+    supplied = _request_read_token()
+    if not expected or not supplied:
+        return False
+    try:
+        import hmac as _hmac
+        return _hmac.compare_digest(expected, supplied)
+    except Exception:
+        return expected == supplied
+
+
+def _data_access_denied():
+    response = jsonify({
+        'error': '该任务的数据未公开',
+        'code': 'task_private',
+        'hint': '如需访问，请在链接后追加 ?token=<任务只读令牌>，或由教师在任务设置中开启公开'
+    })
+    response.headers['Access-Control-Allow-Origin'] = '*'
+    return response, 403
+
+
 def _client_submission_id(form_data):
     """取客户端幂等键：优先请求头 Idempotency-Key，其次请求体 _client_id / client_submission_id。"""
     raw = request.headers.get('Idempotency-Key')
@@ -296,6 +349,11 @@ class Task(Base):
     submission = relationship('Submission', back_populates='task', cascade='all, delete-orphan')
     attachments = relationship('Attachment', back_populates='task', cascade='all, delete-orphan')
     task_id = Column(String(11), unique=True, default=generate_custom_id)
+    # 数据是否对「持有链接的人」公开。默认 True 保持既有行为；
+    # 关闭后只有带 read_token 的请求（或已登录教师）能读取该任务的数据与附件。
+    is_public = Column(Boolean, default=True, nullable=False, server_default='1')
+    # 只读令牌：随任务生成，可在界面重新生成以吊销旧的分享链接
+    read_token = Column(String(32), default=generate_read_token)
     analysis_report = Column(Text)
     report_file_path = Column(String(500))
     report_generated_at = Column(DateTime)
@@ -364,6 +422,27 @@ def _add_column_if_not_exists(table_name, column_name, column_type):
 _add_column_if_not_exists('qf_config', 'auth_code', 'VARCHAR(200)')
 _add_column_if_not_exists('qf_config', 'online_base', 'VARCHAR(200)')
 _add_column_if_not_exists('submission', 'dedup_key', 'VARCHAR(64)')
+_add_column_if_not_exists('task', 'is_public', 'BOOLEAN DEFAULT 1')
+_add_column_if_not_exists('task', 'read_token', 'VARCHAR(32)')
+
+
+def _backfill_task_tokens():
+    """为存量任务补只读令牌（新增列后老数据为 NULL）"""
+    import secrets as _secrets
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(db_text('SELECT id FROM task WHERE read_token IS NULL OR read_token = \'\'')).fetchall()
+            for (task_pk,) in rows:
+                conn.execute(
+                    db_text('UPDATE task SET read_token = :t WHERE id = :i'),
+                    {'t': _secrets.token_hex(16), 'i': task_pk}
+                )
+            conn.commit()
+    except Exception as e:
+        print(f"[migrate] Warning: could not backfill task read_token: {e}")
+
+
+_backfill_task_tokens()
 
 
 def _ensure_indexes():
@@ -387,6 +466,45 @@ _ensure_indexes()
 # 公开数据接口分页上限（条）
 DEFAULT_API_PAGE_SIZE = 500
 MAX_API_PAGE_SIZE = 5000
+
+# ===== 登录失败限速（进程内滑动窗口）=====
+# 同一 IP 在窗口内失败次数超限后指数退避，避免在线爆破默认口令。
+LOGIN_FAIL_WINDOW = 300          # 统计窗口（秒）
+LOGIN_FAIL_LIMIT = 5             # 窗口内允许的失败次数
+LOGIN_LOCK_SECONDS = 60          # 超限后锁定时长（每次再超限翻倍，上限 15 分钟）
+_login_failures = {}             # ip -> [timestamp, ...]
+_login_locks = {}                # ip -> (until_ts, level)
+
+
+def _client_ip():
+    raw = request.headers.get('X-Forwarded-For', request.remote_addr) or ''
+    return raw.split(',')[0].strip()
+
+
+def _login_locked_for(ip):
+    """返回剩余锁定秒数，0 表示未锁定"""
+    until, _level = _login_locks.get(ip, (0, 0))
+    remain = int(until - time.time())
+    return remain if remain > 0 else 0
+
+
+def _record_login_failure(ip):
+    now = time.time()
+    hits = [t for t in _login_failures.get(ip, []) if now - t <= LOGIN_FAIL_WINDOW]
+    hits.append(now)
+    _login_failures[ip] = hits
+    if len(hits) >= LOGIN_FAIL_LIMIT:
+        _until, level = _login_locks.get(ip, (0, 0))
+        level = min(level + 1, 4)
+        lock = min(LOGIN_LOCK_SECONDS * (2 ** (level - 1)), 900)
+        _login_locks[ip] = (now + lock, level)
+        _login_failures[ip] = []
+
+
+def _clear_login_failures(ip):
+    _login_failures.pop(ip, None)
+    _login_locks.pop(ip, None)
+
 
 # 初始化Flask-Login
 login_manager = LoginManager()
@@ -412,7 +530,21 @@ PASSWORD_CHANGE_EXEMPT_ENDPOINTS = {'static', 'login', 'logout', 'profile', 'set
 
 @app.before_request
 def _security_guards():
-    """请求进入视图前统一做的两件事，避免破坏性操作被跨站触发、默认口令长期不换。"""
+    """请求进入视图前的统一检查：附件权限、跨站写操作、默认口令。"""
+    # 0) 学生附件位于 static/uploads/<apiid>/<file>，由 Flask 静态托管、默认匿名可读。
+    #    这里按任务的数据公开设置做一次拦截，避免「知道链接就能下载附件」。
+    if request.path.startswith('/static/uploads/'):
+        parts = request.path.split('/')
+        if len(parts) >= 5:
+            api_id = parts[3]
+            _db = SessionLocal()
+            try:
+                _task = _db.query(Task).filter_by(task_id=api_id).first()
+            finally:
+                _db.close()
+            if not _task_read_allowed(_task):
+                return _data_access_denied()
+
     # 1) 跨站写操作拦截（CSRF 兜底）。
     #    浏览器会自动带 Sec-Fetch-Site；旧浏览器退化为 Origin/Referer 同源判断。
     #    相比引入 CSRF token，这种方式不需要改造任何现有表单。
@@ -1203,12 +1335,19 @@ def login():
         # 本地登录流程
         username = request.form.get('username')
         password = request.form.get('password')
-        
+
+        _ip = _client_ip()
+        _locked = _login_locked_for(_ip)
+        if _locked:
+            flash(f'登录尝试过于频繁，请 {_locked} 秒后再试', 'danger')
+            return render_template('login.html', show_qf_login=show_qf_login), 429
+
         db = SessionLocal()
         try:
             user = db.query(User).filter_by(username=username).first()
             
             if user and check_password_hash(user.password, password):
+                _clear_login_failures(_ip)
                 login_user(user)
                 session['must_change_password'] = (password == 'quickform')
                 
@@ -1219,6 +1358,7 @@ def login():
                 next_page = request.args.get('next')
                 return redirect(next_page) if next_page else redirect(url_for('dashboard'))
             else:
+                _record_login_failure(_ip)
                 flash('用户名或密码错误', 'danger')
         finally:
             db.close()
@@ -1999,6 +2139,10 @@ def edit_task(task_id):
             # 更新任务信息
             task.title = title
             task.description = description
+            # 数据公开开关：勾选=公开（默认，兼容旧行为）；取消勾选=仅凭令牌或教师登录可读
+            task.is_public = 'is_public' in request.form
+            if request.form.get('rotate_token'):
+                task.read_token = generate_read_token()
             
             # 处理删除附件
             remove_attachments = request.form.getlist('remove_attachments')
@@ -2335,6 +2479,10 @@ def _get_all_submissions_response(task_id, include_id=False, limit=None):
             response.headers['Access-Control-Allow-Origin'] = '*'
             return response, 404
 
+        # 任务被设为「不公开」时，必须带只读令牌（或已登录教师）才能读取
+        if not _task_read_allowed(task):
+            return _data_access_denied()
+
         # 分页：默认只返回最近 500 条，避免数据量大时一次性读全表进内存。
         # 客户端可用 ?limit= / ?offset= 翻页，或用 ?since_id= 只取新增（推荐轮询用）。
         try:
@@ -2417,6 +2565,9 @@ def get_submission_count(task_id):
             response = jsonify({'error': '任务不存在'})
             response.headers['Access-Control-Allow-Origin'] = '*'
             return response, 404
+
+        if not _task_read_allowed(task):
+            return _data_access_denied()
 
         total = db.query(Submission).filter_by(task_id=task.id).count()
         base_url = request.host_url.rstrip('/')
@@ -3085,6 +3236,23 @@ def system_init():
     finally:
         db.close()
 
+def _prune_backups(backup_dir):
+    """只保留最近 N 份备份，避免每点一次备份就把磁盘占用翻一倍"""
+    keep = int(os.getenv('BACKUP_KEEP', '10') or 10)
+    try:
+        files = [os.path.join(backup_dir, fn) for fn in os.listdir(backup_dir)
+                 if fn.startswith('quickform_backup_') and fn.endswith('.zip')]
+        files.sort(key=os.path.getmtime, reverse=True)
+        for old in files[max(keep, 1):]:
+            try:
+                os.remove(old)
+                logger.info(f'清理旧备份：{os.path.basename(old)}')
+            except OSError as e:
+                logger.warning(f'清理旧备份失败 {old}: {e}')
+    except OSError as e:
+        logger.warning(f'清理旧备份失败: {e}')
+
+
 def _create_backup_zip():
     """把数据库与全部附件打包到 backups/，返回 {filename, path, size}。
 
@@ -3123,6 +3291,7 @@ def _create_backup_zip():
                     full = os.path.join(root, file)
                     zf.write(full, os.path.join(dir_label, os.path.relpath(full, full_dir)))
 
+    _prune_backups(backup_dir)
     return {'filename': zip_filename, 'path': f'backups/{zip_filename}', 'size': os.path.getsize(zip_path)}
 
 

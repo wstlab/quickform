@@ -223,6 +223,10 @@ QuickForm 3.0 返回标准 JSON（在线版与校园版 / 教师版一致）：
 | `GET <BASE>/api/<apiid>/all?limit=&offset=` | 分页拉取（默认 500 条，上限 5000） |
 | `GET <BASE>/api/<apiid>/all?since_id=` | 只取比该 id 更新的记录（推荐轮询用） |
 
+> **任务被设为「不公开」时**，以上接口（含 WebSocket 与学生附件）必须携带令牌：
+> 查询参数 `?token=<任务令牌>` 或请求头 `X-QF-Token`；令牌在任务的编辑页可见，可一键轮换。
+> 未公开且无令牌时返回 `403 {"code":"task_private"}`。教师登录状态下不受限制。
+
 > 返回里的 `total_submissions` 是全量条数，`returned` 是本次返回条数，`has_more` / `next_offset` 用于翻页，
 > `last_id` 可直接作为下次的 `since_id`。旧的「一次拿全量」用法仍可用，但数据多时很慢。
 
