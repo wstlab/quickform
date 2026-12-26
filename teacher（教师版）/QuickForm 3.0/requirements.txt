@@ -1,14 +1,14 @@
 Flask==3.0.3
 Flask-Login==0.6.3
-Flask-SQLAlchemy==3.1.1
-Flask-Bcrypt==1.0.1
 Flask-Babel==4.0.0
 SQLAlchemy==2.0.45
-bcrypt==5.0.0
 python-dotenv==1.0.1
-pandas==2.0.3
-matplotlib==3.7.5
 requests==2.32.4
 qrcode[pil]==8.0
 flask-sock==0.7.0
 eventlet==0.36.1
+
+# 说明：以下包已移除，均为未使用或可用标准库替代（镜像瘦身）：
+# - pandas 2.2.3：仅用于一处 CSV 导出，已改用标准库 csv（连带去掉 numpy/python-dateutil/pytz/tzdata）
+# - matplotlib 3.9.4：全文件仅 import，无任何图表调用（连带去掉 contourpy/fonttools/kiwisolver/cycler）
+# - Flask-SQLAlchemy 3.1.1 / Flask-Bcrypt 1.0.1 / bcrypt 5.0.0：代码未引用，直接用 SQLAlchemy + werkzeug.security

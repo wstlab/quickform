@@ -681,14 +681,14 @@ msgstr "确认新密码"
 msgid "保存密码"
 msgstr "保存密码"
 
-msgid "如果发现密码错误，可以使用启动页面来初始化用户名为\"wst\"、密码为\"quickform\"。"
-msgstr "如果发现密码错误，可以使用启动页面来初始化用户名为\"wst\"、密码为\"quickform\"。"
+msgid "如果发现密码错误，可以使用启动页面来初始化用户名为\"admin\"、密码为\"quickform\"。"
+msgstr "如果发现密码错误，可以使用启动页面来初始化用户名为\"admin\"、密码为\"quickform\"。"
 
 msgid "警告："
 msgstr "警告："
 
-msgid "此操作将清除所有AI配置（保留Ollama）、清除QFLink配置、用户名初始化为\"wst\"、密码初始化为\"quickform\"，并删除前4个任务外的所有数据和附件。此操作不可恢复！"
-msgstr "此操作将清除所有AI配置（保留Ollama）、清除QFLink配置、用户名初始化为\"wst\"、密码初始化为\"quickform\"，并删除前4个任务外的所有数据和附件。此操作不可恢复！"
+msgid "此操作将清除所有AI配置（保留Ollama）、清除QFLink配置、用户名初始化为\"admin\"、密码初始化为\"quickform\"，并删除前4个任务外的所有数据和附件。此操作不可恢复！"
+msgstr "此操作将清除所有AI配置（保留Ollama）、清除QFLink配置、用户名初始化为\"admin\"、密码初始化为\"quickform\"，并删除前4个任务外的所有数据和附件。此操作不可恢复！"
 
 msgid "执行系统初始化"
 msgstr "执行系统初始化"

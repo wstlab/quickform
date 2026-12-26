@@ -46,6 +46,59 @@
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
 ```
 
+### Mermaid（流程图 / 甘特图 / 思维导图，推荐本地 vendor）
+
+已随项目内置于 `static/vendor/mermaid/mermaid.min.js`（v11.17.2，暴露全局 `mermaid`）。生成页面放在 `static/assets/` 时，用相对路径引用；加载失败自动回退 CDN：
+
+```html
+<script src="../vendor/mermaid/mermaid.min.js"
+        onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js'"></script>
+<script>
+  // 仅当需要流程图/甘特图/思维导图时才引入上面的 script（约 3.5MB）
+  (function () {
+    if (typeof mermaid === 'undefined') {
+      document.querySelectorAll('pre.mermaid').forEach(function (el) {
+        el.innerHTML = '<div style="padding:16px;border:1px dashed #f59e0b;color:#f59e0b;border-radius:8px">'
+          + '图表组件未加载成功：请确认 static/vendor/mermaid/mermaid.min.js 存在，'
+          + '或改用联网环境让 CDN 回退生效。</div>';
+      });
+      return;
+    }
+    // securityLevel 保持 strict，避免学生姓名等动态数据被当成 HTML 注入
+    mermaid.initialize({ startOnLoad: true, theme: 'dark', securityLevel: 'strict' });
+    // 脚本在页面末尾加载时 DOMContentLoaded 可能已触发，手动补一次渲染
+    if (document.readyState === 'complete') mermaid.run();
+  })();
+</script>
+```
+
+语法示意（写在 `<pre class="mermaid">...</pre>` 里）：
+
+```html
+<!-- 流程图 -->
+<pre class="mermaid">flowchart TD
+  A[开始] --> B{判断} -->|是| C[通过]
+  B -->|否| D[重做]</pre>
+
+<!-- 甘特图 -->
+<pre class="mermaid">gantt
+  title 复习计划
+  dateFormat YYYY-MM-DD
+  section 语文
+  背书 :a1, 2026-12-01, 3d
+  section 数学
+  刷题 :a2, after a1, 5d</pre>
+
+<!-- 思维导图 -->
+<pre class="mermaid">mindmap
+  root((中心主题))
+    分支一
+      子节点
+    分支二</pre>
+```
+
+> 离线内网环境请只用本地 `../vendor/mermaid/mermaid.min.js`，不要依赖 CDN。
+
 ---
 
 ## 图标库

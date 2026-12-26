@@ -96,7 +96,7 @@ QuickForm 的在线版（https://quickform.cn）是账号体系与 QFLink 互联
 > "请问你要使用哪个版本的 QuickForm？
 > - **A. 在线版**（https://quickform.cn，直接使用，无需本地服务）
 > - **B. 校园版**（学校/机构统一部署的本地服务）
-> - **C. 教师版**（本机部署的本地服务，默认端口 5001）"
+> - **C. 教师版**（本机部署的本地服务，默认端口 8080）"
 
 ### A. 在线版处理
 
@@ -109,7 +109,7 @@ QuickForm 的在线版（https://quickform.cn）是账号体系与 QFLink 互联
 
 ### B. 校园版处理
 
-- 向用户询问学校/机构提供的访问地址（如 `http://10.0.0.5:5001` 或校园内网域名），并验证可访问：
+- 向用户询问学校/机构提供的访问地址（如 `http://10.0.0.5:8080` 或校园内网域名），并验证可访问：
   ```bash
   curl -s -o /dev/null -w "%{http_code}" <校园版地址>/
   ```
@@ -121,11 +121,11 @@ QuickForm 的在线版（https://quickform.cn）是账号体系与 QFLink 互联
   ```
   按提示输入账号密码。
 
-### C. 教师版处理（默认检查本机 5001）
+### C. 教师版处理（默认检查本机 8080）
 
-1. **默认账号**：`wst`，**默认密码**：`quickform`。
+1. **默认账号**：`admin`，**默认密码**：`quickform`。
 
-2. **优先检查本地 5001 端口**（按以下优先级）：
+2. **优先检查本地 8080 端口**（按以下优先级）：
 
    **第一步：检查是否已有保存的地址**
    ```bash
@@ -133,7 +133,7 @@ QuickForm 的在线版（https://quickform.cn）是账号体系与 QFLink 互联
    ```
    若 JSON 中已有 `local.base_url`，直接使用，告知用户"已使用上次保存的地址：xxx"，跳过后续检测。
 
-   **第二步：自动检测本机局域网 IP + 5001 端口**
+   **第二步：自动检测本机局域网 IP + 8080 端口**
    ```python
    import socket
    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -142,23 +142,23 @@ QuickForm 的在线版（https://quickform.cn）是账号体系与 QFLink 互联
    s.close()
    print(local_ip)
    ```
-   拼接为 `http://<local_ip>:5001` 并验证：
+   拼接为 `http://<local_ip>:8080` 并验证：
    ```bash
-   curl -s -o /dev/null -w "%{http_code}" http://<local_ip>:5001/
+   curl -s -o /dev/null -w "%{http_code}" http://<local_ip>:8080/
    ```
-   - 返回 200 或 302：告知用户"自动检测到本地地址：http://<local_ip>:5001，正在使用"，并保存到凭据文件。
+   - 返回 200 或 302：告知用户"自动检测到本地地址：http://<local_ip>:8080，正在使用"，并保存到凭据文件。
    - 连接失败：进入第三步。
 
    **第三步：检测不到服务，询问用户下一步**
    ```
-   未在本机 5001 端口检测到 QuickForm 服务，请选择：
+   未在本机 8080 端口检测到 QuickForm 服务，请选择：
    1) 在本机安装 QuickForm（教师版）—— 按官方部署方式完成安装后继续
    2) 已安装但地址不同 —— 请提供实际访问地址
    ```
-   - 用户选择**安装** → 按官方提供的部署方式（官网 quickform.cn / 虚谷计划 https://www.vvplan.cn/）完成本地部署，安装完成后重新检测 5001。
+   - 用户选择**安装** → 按官方提供的部署方式（官网 quickform.cn / 虚谷计划 https://www.vvplan.cn/）完成本地部署，安装完成后重新检测 8080。
    - 用户选择**提供地址** → 获取用户输入后再次验证，通过后保存。
 
-   > ⚠️ **重要提醒**：最终地址**不要使用 `127.0.0.1`**。`127.0.0.1` 只在本机可访问，学生用手机或其他电脑打开时会失败。请使用本机**局域网 IP**（如 `192.168.x.x:5001`）或校园内网域名。
+   > ⚠️ **重要提醒**：最终地址**不要使用 `127.0.0.1`**。`127.0.0.1` 只在本机可访问，学生用手机或其他电脑打开时会失败。请使用本机**局域网 IP**（如 `192.168.x.x:8080`）或校园内网域名。
 
    **保存地址到凭据文件：**
    ```bash
@@ -181,7 +181,7 @@ QuickForm 的在线版（https://quickform.cn）是账号体系与 QFLink 互联
    ```bash
    qf --base-url <LOCAL_BASE_URL> login
    ```
-   按提示输入账号密码（默认 `wst` / `quickform`）。
+   按提示输入账号密码（默认 `admin` / `quickform`）。
 
 后续所有本地地址均使用变量 `LOCAL_BASE_URL`（校园版地址或教师版地址），不得硬编码 IP。
 
@@ -228,6 +228,7 @@ duration: 用时秒数（数字）
 
 **教师端可视化需求**
 - 希望看到哪些图表（柱状图/饼图/折线图/词云/排行榜等）
+- 是否需要流程图 / 甘特图 / 思维导图：有则用本地 Mermaid（`../vendor/mermaid/mermaid.min.js`），见 `references/china-cdn.md`
 - 数据统计维度（按班级对比/答题分布/正确率/平均分/时间趋势等）
 - 教师端整体风格、实时刷新间隔（默认 5 秒，可修改）
 
@@ -316,6 +317,10 @@ qf --base-url <LOCAL_BASE_URL> task add "<任务名称>" "<工具简介>"
 <!-- ECharts 图表（教师端用）-->
 <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
 
+<!-- Mermaid（约 3.5MB）：仅当页面确实需要流程图/甘特图/思维导图时才引入，普通页面不要加载 -->
+<!-- <script src="../vendor/mermaid/mermaid.min.js"
+        onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js'"></script> -->
+
 <!-- Font Awesome 图标 -->
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6/css/all.min.css">
 
@@ -401,6 +406,7 @@ qf --base-url <LOCAL_BASE_URL> data <apiid>
 **技术规范：**
 - 单一 HTML 文件，代码内联
 - 使用 ECharts 渲染图表
+- **地址协议必须与站点实际协议一致**：在线版 / 反向代理（如 Cloudflare）场景下强制用 `https://` / `wss://`。若写成 `http://`，301 跳转到 HTTPS 时重定向响应不带 CORS 头，浏览器会拦截 fetch 并报 `No 'Access-Control-Allow-Origin' header`（本地 file:// 打开尤其明显）；HTTPS 页面里写 `ws://` 还会被混合内容策略直接拒绝。本地局域网部署无跳转，用 `http://` / `ws://` 即可。**推荐用下面的协议自适应写法自动处理，不要硬编码协议**
 - 启动时自动从 `FETCH_URL` 拉取全量数据并渲染
 - **实时更新：优先使用 WebSocket 推送**（本地部署版支持 `ws://<BASE>/ws/<apiid>` 订阅通道，每条新提交实时推送，无需轮询）；**若 5 秒内 WebSocket 连不上（如在线版未开通 WS），自动降级为每 5 秒轮询** `FETCH_URL`
 - 布局适合投影展示（16:9 友好、字体偏大）
@@ -412,8 +418,21 @@ qf --base-url <LOCAL_BASE_URL> data <apiid>
 
 **实时更新代码模板（原生 WebSocket，零依赖 + 自动降级轮询）：**
 ```javascript
+// ===== 地址协议自适应（必用，不要硬编码 http/https）=====
+// 页面由服务端打开时直接用同源 origin（协议天然匹配）；
+// 本地 file:// 双击打开时按 host 推断：公网域名→https/wss，内网地址→http/ws。
+// 写法：把 <HOST> 换成服务器地址（如 quickform.cc 或 192.168.1.10:8080）。
+function qfOrigin(host) {
+  if (/^https?:$/.test(location.protocol)) return location.origin;
+  var local = /^(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/i.test(host);
+  return (local ? 'http' : 'https') + '://' + host;
+}
+var QF_ORIGIN = qfOrigin('<HOST>');
+var FETCH_URL = QF_ORIGIN + '/api/<apiid>/all';
+var SUBMIT_URL = QF_ORIGIN + '/api/<apiid>';
+
 // ===== 实时更新：WebSocket 优先，失败自动降级轮询 =====
-const WS_URL = 'WS_URL';          // ws(s)://<BASE>/ws/<apiid>
+const WS_URL = QF_ORIGIN.replace(/^http/, 'ws') + '/ws/<apiid>';
 const FALLBACK_INTERVAL = 5000;   // 降级轮询间隔（毫秒，可修改）
 let ws = null;
 let wsReady = false;
@@ -421,7 +440,7 @@ let pollTimer = null;
 
 // 全量拉取（初始化 & 降级轮询共用）
 async function fetchData() {
-  const response = await fetch('FETCH_URL');
+  const response = await fetch(FETCH_URL);
   const data = await response.json();
   render(data.submissions);   // data.submissions 为提交记录数组，按实际结构处理
 }

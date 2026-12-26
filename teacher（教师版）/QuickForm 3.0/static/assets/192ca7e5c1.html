@@ -409,7 +409,7 @@
 <div class="api-bar">
     <div class="api-inner">
         <span class="api-label">🔗 API 地址</span>
-        <input type="text" id="apiUrlInput" spellcheck="false" autocomplete="off" placeholder="http://127.0.0.1:5001/api/任务ID">
+        <input type="text" id="apiUrlInput" spellcheck="false" autocomplete="off" placeholder="http://127.0.0.1:8080/api/任务ID">
         <button id="apiSaveBtn" type="button">保存</button>
         <button id="apiResetBtn" type="button" class="api-reset">重置</button>
         <span id="apiStatus" class="api-status"></span>
@@ -454,19 +454,35 @@
     <!-- 提交按钮 -->
     <button id="submitDataBtn" class="submit-btn">🚀 上传提交数据</button>
     <div id="statusMessage" class="status-msg">✅ 等待操作，图片将自动压缩至2MB以内</div>
-    <footer>支持移动端 · 自动压缩 · 数据提交至 <span id="apiFooter">http://127.0.0.1:5001/api/AqfASqtCXPJ/</span></footer>
+    <footer>支持移动端 · 自动压缩 · 数据提交至 <span id="apiFooter">http://127.0.0.1:8080/api/AqfASqtCXPJ/</span></footer>
 </div>
 
 <script>
     // ---------- API 地址管理（导航栏下方可修改，持久化到 localStorage，两页共用） ----------
     // 默认基础端点（不带 all）：提交数据 POST 到此地址；
     // 获取数据时会自动在其后追加 'all'（见 getAllUrl）
-    const DEFAULT_API_URL = 'http://127.0.0.1:5001/api/AqfASqtCXPJ/';
+    // 协议自适应：服务端打开用同源 origin；本地双击用 host 推断（公网→https，内网→http）
+    function qfOrigin(host) {
+        if (/^https?:$/.test(location.protocol)) return location.origin;
+        var local = /^(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/i.test(host);
+        return (local ? 'http' : 'https') + '://' + host;
+    }
+    const DEFAULT_API_URL = qfOrigin('127.0.0.1:8080') + '/api/AqfASqtCXPJ/';
+
+    // 旧的 http://公网域名 配置自动升级为 https，
+    // 避免 Cloudflare 301（无 CORS 头）导致跨域提交失败；内网地址保留 http。
+    function upgradeScheme(u) {
+        var m = /^http:\/\/([^\/]+)(\/.*)?$/.exec(u);
+        if (!m) return u;
+        var hostname = m[1].split(':')[0];
+        var local = /^(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/i.test(hostname);
+        return local ? u : 'https://' + m[1] + (m[2] || '');
+    }
 
     // 规范化基础端点：去掉尾部多余斜杠、兼容旧配置里误带的 /all，
-    // 保证结果始终形如 http://127.0.0.1:5001/api/任务ID/
+    // 保证结果始终形如 <origin>/api/任务ID/
     function normalizeApiUrl(url) {
-        let u = (url || DEFAULT_API_URL).trim();
+        let u = upgradeScheme((url || DEFAULT_API_URL).trim());
         while (u.endsWith('/')) u = u.slice(0, -1);                 // 去掉尾部斜杠
         if (u.toLowerCase().endsWith('/all')) u = u.slice(0, -4);   // 兼容旧配置：剥离误带的 /all
         return u + '/';
@@ -479,7 +495,7 @@
         }
     }
     // 获取数据用地址：在基础端点后自动追加 'all'
-    // http://127.0.0.1:5001/api/AqfASqtCXPJ/ -> http://127.0.0.1:5001/api/AqfASqtCXPJ/all
+    // http://127.0.0.1:8080/api/AqfASqtCXPJ/ -> http://127.0.0.1:8080/api/AqfASqtCXPJ/all
     function getAllUrl() {
         const base = getApiUrl();
         return (base.endsWith('/') ? base.slice(0, -1) : base) + '/all';

@@ -1,0 +1,34 @@
+# QuickForm 教师版 3.0 部署编排
+#
+# 部署前：把 .env.example 复制为 .env，并填写下面两项必填配置：
+#   SECRET_KEY      会话加密密钥，生成命令：openssl rand -hex 32
+#   ADMIN_PASSWORD  管理员密码，生成命令：openssl rand -base64 18
+# 可选配置：ADMIN_USER（默认 admin）、PORT（默认 8080）
+#
+# 管理员账号只在容器首次启动时写入，之后在 Web 界面改的密码不会被覆盖。
+# 群晖 DSM 占用 5000/5001，所以默认用 8080；容器以非 root 运行，不能绑定 80。
+
+services:
+  quickform:
+    image: ghcr.io/wstlab/quickform:latest
+    container_name: quickform
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:${PORT:-8080}"
+    environment:
+      SECRET_KEY: ${SECRET_KEY:?请先在 .env 中设置 SECRET_KEY}
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请先在 .env 中设置 ADMIN_PASSWORD}
+      PORT: ${PORT:-8080}
+      TZ: Asia/Shanghai
+    volumes:
+      - quickform-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${PORT:-8080}/login', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  quickform-data:

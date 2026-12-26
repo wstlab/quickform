@@ -6,7 +6,7 @@ except ImportError:
     pass
 
 import os, json, re, uuid, random, string, io, base64, logging, threading, time
-import requests, urllib.parse, pandas as pd
+import requests, urllib.parse, csv
 from datetime import datetime
 from dotenv import load_dotenv
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -15,9 +15,6 @@ from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, F
 from sqlalchemy.orm import sessionmaker, relationship, declarative_base
 from flask_login import LoginManager, UserMixin, login_user, login_required, logout_user, current_user
 from werkzeug.security import generate_password_hash, check_password_hash
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
 from flask_babel import Babel, gettext, ngettext, lazy_gettext, _
 # 配置日志
 logging.basicConfig(
@@ -37,6 +34,13 @@ load_dotenv()
 import config as cfg
 
 app = Flask(__name__)
+
+# Cloudflare 等反向代理在边缘终止 HTTPS、回源走 HTTP，导致 request.host_url
+# 生成 http:// 地址；大屏/提交页若为跨域或 HTTPS 页面会触发 CORS 301 与混合内容拦截。
+# 仅信任 X-Forwarded-Proto（不启用 x_for，保留现有 X-Forwarded-For 的 IP 记录逻辑）。
+from werkzeug.middleware.proxy_fix import ProxyFix
+app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1)
+
 app.config['SECRET_KEY'] = cfg.SECRET_KEY
 app.config['UPLOAD_FOLDER'] = cfg.UPLOAD_FOLDER
 app.config['MAX_CONTENT_LENGTH'] = cfg.MAX_CONTENT_LENGTH
@@ -1021,7 +1025,7 @@ def login():
     show_qf_login = False
     db = SessionLocal()
     try:
-        default_user = db.query(User).filter_by(username='wst').first()
+        default_user = db.query(User).filter_by(username=cfg.ADMIN_USER).first()
         if default_user and check_password_hash(default_user.password, 'quickform'):
             show_qf_login = True
     finally:
@@ -1051,7 +1055,7 @@ def login():
                 db = SessionLocal()
                 try:
                     # 更新本地默认用户为 QuickForm.cn 账号
-                    user = db.query(User).filter_by(username='wst').first()
+                    user = db.query(User).filter_by(username=cfg.ADMIN_USER).first()
                     if user:
                         user.username = qf_username
                         user.password = generate_password_hash(qf_password)
@@ -2462,11 +2466,21 @@ def export_data(task_id):
                     'raw_data': sub.data
                 })
         
-        df = pd.DataFrame(data_list)
-        
-        # 创建CSV文件
-        output = io.BytesIO()
-        df.to_csv(output, index=False, encoding='utf-8-sig')
+        # 用标准库 csv 导出，避免为一次导出引入 pandas + numpy（镜像体积大头）
+        # 收集所有字段名（按首次出现顺序），行为对齐 pandas.DataFrame 的列对齐
+        fieldnames = []
+        for row in data_list:
+            for key in row:
+                if key not in fieldnames:
+                    fieldnames.append(key)
+
+        text_buf = io.StringIO()
+        writer = csv.DictWriter(text_buf, fieldnames=fieldnames, extrasaction='ignore')
+        writer.writeheader()
+        writer.writerows(data_list)
+
+        # utf-8-sig 带 BOM，Excel 打开中文不乱码
+        output = io.BytesIO(text_buf.getvalue().encode('utf-8-sig'))
         output.seek(0)
         
         # 发送文件（兼容不同版本的Flask）
@@ -2801,7 +2815,7 @@ def system_init():
 
             user = db.query(User).filter_by(id=current_user.id).first()
             if user:
-                user.username = 'wst'
+                user.username = cfg.ADMIN_USER
                 user.password = generate_password_hash('quickform')
 
             all_tasks = db.query(Task).order_by(Task.id).all()
@@ -2850,28 +2864,34 @@ def system_init():
                     if os.path.isfile(fpath) and fname not in keep_file_names:
                         os.remove(fpath)
             
-            import secrets
-            new_secret_key = secrets.token_hex(32)
-            
-            env_path = os.path.join(app.root_path, '.env')
-            if os.path.exists(env_path):
-                with open(env_path, 'r', encoding='utf-8') as f:
-                    env_content = f.read()
-                env_content = re.sub(
-                    r'SECRET_KEY\s*=\s*[^\n]*',
-                    f'SECRET_KEY={new_secret_key}',
-                    env_content
-                )
+            # 容器部署：密钥由环境变量管理，不回写 .env（镜像层可保持只读 / 无 .env 文件）
+            if cfg.IN_CONTAINER:
+                app.config['SECRET_KEY'] = cfg.SECRET_KEY
+                secret_message = 'SECRET_KEY 由环境变量管理（容器模式）'
             else:
-                env_content = f'SECRET_KEY={new_secret_key}\n'
-            
-            with open(env_path, 'w', encoding='utf-8') as f:
-                f.write(env_content)
-            
-            app.config['SECRET_KEY'] = new_secret_key
-            
+                import secrets
+                new_secret_key = secrets.token_hex(32)
+
+                env_path = os.path.join(app.root_path, '.env')
+                if os.path.exists(env_path):
+                    with open(env_path, 'r', encoding='utf-8') as f:
+                        env_content = f.read()
+                    env_content = re.sub(
+                        r'SECRET_KEY\s*=\s*[^\n]*',
+                        f'SECRET_KEY={new_secret_key}',
+                        env_content
+                    )
+                else:
+                    env_content = f'SECRET_KEY={new_secret_key}\n'
+
+                with open(env_path, 'w', encoding='utf-8') as f:
+                    f.write(env_content)
+
+                app.config['SECRET_KEY'] = new_secret_key
+                secret_message = 'SECRET_KEY 已更新'
+
             db.commit()
-            return jsonify({'success': True, 'message': '系统初始化成功，SECRET_KEY 已更新'})
+            return jsonify({'success': True, 'message': f'系统初始化成功，{secret_message}'})
         except Exception as e:
             db.rollback()
             return jsonify({'success': False, 'message': f'初始化失败: {str(e)}'})
@@ -3754,5 +3774,5 @@ if __name__ == '__main__':
     except ImportError:
         logger.error('缺少 eventlet，无法启动 WebSocket 实时推送。请执行：pip install -r requirements.txt')
         raise
-    logger.info('Starting QuickForm with eventlet on http://0.0.0.0:5001 (WebSocket enabled)')
-    eventlet.wsgi.server(eventlet.listen(('0.0.0.0', 5001)), app, log_output=False)
+    logger.info(f'Starting QuickForm with eventlet on http://0.0.0.0:{cfg.PORT} (WebSocket enabled)')
+    eventlet.wsgi.server(eventlet.listen(('0.0.0.0', cfg.PORT)), app, log_output=False)

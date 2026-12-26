@@ -1,2 +1,5 @@
 # 去除mac中的奇怪文件
 *.DS_Store 
+
+# 本地密钥和密码，禁止提交（.env.example 模板仍保留）
+.env

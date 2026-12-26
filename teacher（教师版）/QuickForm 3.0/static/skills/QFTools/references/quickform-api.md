@@ -42,10 +42,10 @@ qf --version
 
 ```bash
 # ✅ 正确
-qf --base-url http://192.168.1.10:5001 task add "名称" "描述"
+qf --base-url http://192.168.1.10:8080 task add "名称" "描述"
 
 # ❌ 错误：放在子命令之后不生效
-qf task add "名称" "描述" --base-url http://192.168.1.10:5001
+qf task add "名称" "描述" --base-url http://192.168.1.10:8080
 ```
 
 - **在线版**（https://quickform.cn）：默认站点，**无需** `--base-url`。
@@ -112,7 +112,7 @@ qf task export <apiid> task.zip --include-data
 
 ### 前置条件（两个，缺一不可）
 
-1. **本地服务已启动**：教师版默认监听 `0.0.0.0:5001`（默认账号 `wst` / 密码 `quickform`）；校园版地址由学校 / 机构提供。
+1. **本地服务已启动**：教师版默认监听 `0.0.0.0:8080`（默认账号 `admin` / 密码 `quickform`）；校园版地址由学校 / 机构提供。
 2. **CLI 功能已启用**：校园版 / 教师版以 QFLink 授权码为 CLI 开关。需先在「设置 → QFLink授权码」中填写 QFLink 授权码；未填写时**所有 `/cli/*` 请求返回 403**：
 
    ```
@@ -126,17 +126,17 @@ qf task export <apiid> task.zip --include-data
 按以下优先级获取本地地址（详见 SKILL.md 第一阶段：步骤 1-1 ~ 1-3）：
 
 1. 读取凭据缓存 `~/.trae-cn/quickform_credentials.json` 中的 `local.base_url`
-2. 自动检测本机局域网 IP，拼接 `:5001` 后用 `curl -s -o /dev/null -w "%{http_code}"` 验证（200/302 即可用）
+2. 自动检测本机局域网 IP，拼接 `:8080` 后用 `curl -s -o /dev/null -w "%{http_code}"` 验证（200/302 即可用）
 3. 询问用户手动输入（教师版提供实际地址；校园版地址由学校 / 机构提供）
 
-> ⚠️ **不要使用 `127.0.0.1`**：仅本机可访问，学生用手机 / 其他电脑会打不开。请使用局域网 IP（如 `192.168.x.x:5001`）或校园内网域名。
+> ⚠️ **不要使用 `127.0.0.1`**：仅本机可访问，学生用手机 / 其他电脑会打不开。请使用局域网 IP（如 `192.168.x.x:8080`）或校园内网域名。
 
 ### 登录与完整示例
 
 ```bash
 # 登录本地站点（--base-url 必须放在子命令之前）
 qf --base-url <LOCAL_BASE_URL> login
-# 按提示输入账号密码（默认 wst / quickform；也可使用 用户名 + QFLink 授权码 认证）
+# 按提示输入账号密码（默认 admin / quickform；也可使用 用户名 + QFLink 授权码 认证）
 
 # 创建任务（直接返回 apiid，无需再解析页面）
 qf --base-url <LOCAL_BASE_URL> task add "三年级数学加减法练习" "课堂限时练习工具"
@@ -173,7 +173,7 @@ qf --base-url <LOCAL_BASE_URL> task export <apiid> task.zip --include-data
 |------|-----------|
 | `403 CLI 功能未开启...` | 未填写 QFLink 授权码，或登录用的凭据不含有效授权码。到「设置 → QFLink授权码」填写后重新 `login` |
 | 连接超时 / 拒绝连接 | `LOCAL_BASE_URL` 错误或服务未启动，先 `curl -I <LOCAL_BASE_URL>` 验证 |
-| 账号或密码错误 | 核对凭据（默认 `wst` / `quickform`），或改用 用户名 + QFLink 授权码 |
+| 账号或密码错误 | 核对凭据（默认 `admin` / `quickform`），或改用 用户名 + QFLink 授权码 |
 
 > **旧版（1.5）的差异**：QuickForm 1.5 本地部署版没有 `/cli/*` 接口，只能 session 登录后用正则从 `/task/<数字id>` 页面解析 apiid。QuickForm 3.0 已内置完整 `/cli/*` 接口（`/cli/version`、`/cli/getuser`、`/cli/add`、`/cli/list`、`/cli/show`、`/cli/export_task`、`/cli/upload`），直接用 `qf` 命令即可，**apiid 由 `qf task add` 直接返回**，无需任何页面解析 hack。
 
@@ -223,10 +223,23 @@ QuickForm 3.0 返回标准 JSON（在线版与校园版 / 教师版一致）：
 
 ### 页面端代码模板
 
+> ⚠️ **协议必须匹配站点实际协议**：在线版或经 Cloudflare / Nginx 强制 HTTPS 的站点，`SUBMIT_URL` / `FETCH_URL` / `WS_URL` 必须写 `https://` / `wss://`。若写 `http://`，浏览器会在 301 跳转时被 CORS 拦截（重定向响应不带 `Access-Control-Allow-Origin`），报 `No 'Access-Control-Allow-Origin' header`。HTTPS 页面里写 `ws://` 还会被混合内容策略拒绝（须用 `wss://`）。本地局域网无强制跳转，用 `http://` / `ws://` 即可。**推荐用下面的协议自适应写法，不要硬编码协议**：服务端打开的页面用同源 origin，本地 file:// 双击打开的页面按 host 推断（公网→https，内网→http）。
+
 ```javascript
+// 协议自适应：把 <HOST> 换成服务器地址（如 quickform.cc 或 192.168.1.10:8080）
+function qfOrigin(host) {
+  if (/^https?:$/.test(location.protocol)) return location.origin;
+  var local = /^(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/i.test(host);
+  return (local ? 'http' : 'https') + '://' + host;
+}
+var QF_ORIGIN = qfOrigin('<HOST>');
+var SUBMIT_URL = QF_ORIGIN + '/api/<apiid>';
+var FETCH_URL = QF_ORIGIN + '/api/<apiid>/all';
+var WS_URL = QF_ORIGIN.replace(/^http/, 'ws') + '/ws/<apiid>';
+
 // 提交
 async function submitData(formData) {
-  const response = await fetch('SUBMIT_URL', {
+  const response = await fetch(SUBMIT_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(formData)
@@ -236,7 +249,7 @@ async function submitData(formData) {
 
 // 大屏拉取
 async function fetchData() {
-  const response = await fetch('FETCH_URL');
+  const response = await fetch(FETCH_URL);
   const data = await response.json();
   // data.submissions 为提交记录数组
   return data;

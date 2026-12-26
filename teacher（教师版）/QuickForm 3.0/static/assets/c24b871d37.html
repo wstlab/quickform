@@ -183,9 +183,18 @@
 
 <script>
   /* ================= 配置 ================= */
-  const API_URL = 'http://127.0.0.1:5001/api/uvauKltUpQK';
-  const ALL_URL = API_URL + '/all';
-  const WS_URL  = 'ws://127.0.0.1:5001/ws/uvauKltUpQK';
+  // 协议自适应：页面由服务端打开时用同源 origin（协议天然匹配）；
+  // 本地双击（file://）打开时按 host 推断——公网域名用 https/wss，内网地址用 http/ws。
+  // 避免 http 撞 Cloudflare 301（无 CORS 头被拦）与 https 页面里的 ws 混合内容拦截。
+  function qfOrigin(host) {
+    if (/^https?:$/.test(location.protocol)) return location.origin;
+    var local = /^(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/i.test(host);
+    return (local ? 'http' : 'https') + '://' + host;
+  }
+  var QF_ORIGIN = qfOrigin('127.0.0.1:8080');
+  var API_URL = QF_ORIGIN + '/api/uvauKltUpQK';
+  var ALL_URL = API_URL + '/all';
+  var WS_URL  = QF_ORIGIN.replace(/^http/, 'ws') + '/ws/uvauKltUpQK';
   const RECONNECT_INTERVAL = 3000;  // WebSocket 断开后 3 秒自动重连
   const POLL_INTERVAL      = 3000;  // 降级轮询 3 秒一次（尽快看到老师出的单词）
 

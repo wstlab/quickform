@@ -12,7 +12,7 @@ QuickForm是一个由温州科技高级中学和温州大学联合开发的开�
 
 下载压缩包后，解压，推荐使用WorkBuddy、豆包工作等工具配置环境。参考提示词：为这个QuickForm教师版配置Python环境，并运行 "app.py" 。
 
-第一次登录，可以用内置的管理账号（用户名：wst，密码：quickform）登录系统，也可以使用在线版的用户名和密码，记得及时修改密码。
+第一次登录，可以用内置的管理账号（用户名：admin，密码：quickform）登录系统，也可以使用在线版的用户名和密码，记得及时修改密码。
 
 **安全提示：**请勿在 QuickForm 中存储姓名、身份证号等敏感数据，详情查看“免责声明”。
 
@@ -40,10 +40,10 @@ QuickForm 3.0 内置WebSocket服务（基于flask-sock + eventlet），教师端
 每个数据任务对应一个订阅地址（`apiid` 为任务的API ID）：
 
 ```
-ws://<服务器地址>:5001/ws/<apiid>
+ws://<服务器地址>:8080/ws/<apiid>
 ```
 
-例如本机部署时：`ws://192.168.31.8:5001/ws/uvauKltUpQK`（注意不要用127.0.0.1，其他设备无法访问）。
+例如本机部署时：`ws://192.168.31.8:8080/ws/uvauKltUpQK`（注意不要用127.0.0.1，其他设备无法访问）。
 
 浏览器中原生 `new WebSocket()` 即可连接，无需任何第三方库。
 
@@ -56,7 +56,7 @@ ws://<服务器地址>:5001/ws/<apiid>
   "type": "connected",
   "task_id": "uvauKltUpQK",
   "task_title": "课堂投票",
-  "help": "http://192.168.31.8:5001/tutorials",
+  "help": "http://192.168.31.8:8080/tutorials",
   "note": "New submissions will be pushed in real time. ..."
 }
 ```
@@ -78,8 +78,8 @@ ws://<服务器地址>:5001/ws/<apiid>
 ### 前端代码示例（原生WebSocket + 自动降级轮询）
 
 ```javascript
-const WS_URL = 'ws://192.168.31.8:5001/ws/uvauKltUpQK';   // 换成实际地址
-const FETCH_URL = 'http://192.168.31.8:5001/api/uvauKltUpQK/all';
+const WS_URL = 'ws://192.168.31.8:8080/ws/uvauKltUpQK';   // 换成实际地址
+const FETCH_URL = 'http://192.168.31.8:8080/api/uvauKltUpQK/all';
 
 async function fetchData() {                                 // 降级方案：每5秒轮询
   const res = await fetch(FETCH_URL);
@@ -114,7 +114,7 @@ connectWS();
 
 ### 使用提示
 
-- 详细的提示词写法（普通提交 / 多模态提交 / 实时交互提交）见系统内置教程页：`http://<服务器地址>:5001/tutorials`；
+- 详细的提示词写法（普通提交 / 多模态提交 / 实时交互提交）见系统内置教程页：`http://<服务器地址>:8080/tutorials`；
 - 数据任务的"数据提交说明"卡片中提供了三种现成提示词，可直接复制给AI助手生成学生端和教师端网页；
 - WebSocket地址规则：REST接口 `http(s)://` 对应 `ws(s)://`，路径由 `/api/<apiid>` 改为 `/ws/<apiid>`；
 - REST接口始终可用（`GET /api/<apiid>/all` 一次获取全部数据），WebSocket仅用于实时推送，两者可并用。
