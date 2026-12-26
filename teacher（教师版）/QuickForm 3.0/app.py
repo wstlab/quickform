@@ -659,266 +659,461 @@ def generate_analysis_prompt(task, submission=None, file_content=None):
     
     return prompt
 
-def call_ai_model(prompt, ai_config):
+# ============================================================================
+# AI 模型调用 —— 多协议适配层
+# ----------------------------------------------------------------------------
+# 支持两种协议，覆盖官方服务与各类第三方中转：
+#   openai    OpenAI Chat Completions 兼容（/v1/chat/completions）
+#             DeepSeek / 豆包 / 百炼 / 智谱 / 硅基流动 / Gitee AI / Ollama
+#             MagPie 网关、NewAPI、one-api 等 OpenAI 兼容中转站
+#   anthropic Anthropic Messages 兼容（/v1/messages，x-api-key + anthropic-version）
+#             官方 Claude、MagPie 网关 Anthropic 通道、Claude 专用中转
+#
+# 内置服务商与「自定义（第三方中转）」共用同一套请求/解析逻辑：
+#   · 内置服务商可填写「API 地址」，把请求导流到中转站（无需改代码）；
+#   · 「自定义」可选 OpenAI / Anthropic 协议，并可自定义请求头与认证方式。
+# ============================================================================
+
+AI_PROTOCOL_OPENAI = 'openai'
+AI_PROTOCOL_ANTHROPIC = 'anthropic'
+AI_PROTOCOLS = (AI_PROTOCOL_OPENAI, AI_PROTOCOL_ANTHROPIC)
+
+# Anthropic 要求显式声明协议版本
+ANTHROPIC_API_VERSION = '2023-06-01'
+
+# 地址留空时的兜底完整端点
+DEFAULT_AI_ENDPOINTS = {
+    AI_PROTOCOL_OPENAI: 'https://api.openai.com/v1/chat/completions',
+    AI_PROTOCOL_ANTHROPIC: 'https://api.anthropic.com/v1/messages',
+}
+
+DEFAULT_AI_SYSTEM_PROMPT = (
+    '你是一个专业的数据分析助手。请基于用户提供的数据，'
+    '生成一份详细、专业、有洞察力的分析报告。'
+)
+
+# 各服务商默认参数：url 为官方完整端点，model 为默认模型名。
+# 用户在界面上填写的 API 地址会覆盖 url（用于走第三方中转）。
+AI_PROVIDER_SPECS = {
+    'deepseek': {
+        'label': 'DeepSeek',
+        'protocol': AI_PROTOCOL_OPENAI,
+        'url': 'https://api.deepseek.com/v1/chat/completions',
+        'model': 'deepseek-chat',
+        'timeout': 120,
+    },
+    'doubao': {
+        'label': '豆包',
+        'protocol': AI_PROTOCOL_OPENAI,
+        'url': 'https://ark.cn-beijing.volces.com/api/v3/chat/completions',
+        'model': 'doubao-seed-1-6-251015',
+        'timeout': 120,
+    },
+    'qwen': {
+        'label': '阿里云百炼',
+        'protocol': AI_PROTOCOL_OPENAI,
+        # 使用百炼的 OpenAI 兼容模式，便于统一走中转
+        'url': 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
+        'model': 'qwen-plus',
+        'timeout': 120,
+    },
+    'glm': {
+        'label': '智谱AI',
+        'protocol': AI_PROTOCOL_OPENAI,
+        'url': 'https://open.bigmodel.cn/api/paas/v4/chat/completions',
+        'model': 'glm-4',
+        'timeout': 120,
+    },
+    'siliconflow': {
+        'label': '硅基流动',
+        'protocol': AI_PROTOCOL_OPENAI,
+        'url': 'https://api.siliconflow.cn/v1/chat/completions',
+        'model': 'Qwen/Qwen2.5-72B-Instruct',
+        'timeout': 120,
+    },
+    'gitee': {
+        'label': '魔力方舟(Gitee AI)',
+        'protocol': AI_PROTOCOL_OPENAI,
+        'url': 'https://ai.gitee.com/v1/chat/completions',
+        'model': 'DeepSeek-V3',
+        'timeout': 120,
+    },
+    'ollama': {
+        'label': 'Ollama',
+        'protocol': AI_PROTOCOL_OPENAI,
+        'url': 'http://localhost:11434/v1/chat/completions',
+        'model': 'llama3.2',
+        'timeout': 180,
+        'auth_optional': True,
+    },
+    'custom': {
+        'label': '自定义模型',
+        'protocol': AI_PROTOCOL_OPENAI,
+        'url': '',
+        'model': '',
+        'timeout': 120,
+        'auth_optional': True,
+    },
+}
+
+# 模型标识 → 中文名称（提示语、错误信息共用）
+AI_MODEL_LABELS = {key: value['label'] for key, value in AI_PROVIDER_SPECS.items()}
+
+
+def _coerce_int(value, default=None):
+    """宽松转 int，失败或空值返回 default。"""
+    try:
+        if value is None or str(value).strip() == '':
+            return default
+        return int(float(str(value).strip()))
+    except (TypeError, ValueError):
+        return default
+
+
+def _coerce_float(value, default=None):
+    """宽松转 float，失败或空值返回 default。"""
+    try:
+        if value is None or str(value).strip() == '':
+            return default
+        return float(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def parse_extra_settings(raw):
+    """解析 AIModelConfig.extra_settings。
+
+    历史数据里该字段是纯文本模型名（如 DeepSeek-V3 / llama3.2），
+    「自定义中转」则写入 JSON。统一成 dict，两种写法都兼容。
     """
-    调用AI模型生成分析报告
+    if not raw:
+        return {}
+    if isinstance(raw, dict):
+        return dict(raw)
+    text = str(raw).strip()
+    if not text:
+        return {}
+    if text.startswith('{'):
+        try:
+            value = json.loads(text)
+            if isinstance(value, dict):
+                return value
+        except (ValueError, TypeError):
+            logger.warning('extra_settings 不是合法 JSON，按模型名处理: %s', text[:80])
+    return {'model': text}
+
+
+def make_custom_extra_settings(model='', protocol=AI_PROTOCOL_OPENAI, auth_style='auto',
+                               headers='', max_tokens='', temperature='', system_prompt=''):
+    """把「自定义中转」表单字段打包成可存库的 JSON 文本。"""
+    proto = (protocol or AI_PROTOCOL_OPENAI).strip().lower()
+    if proto not in AI_PROTOCOLS:
+        proto = AI_PROTOCOL_OPENAI
+    style = (auth_style or 'auto').strip().lower() or 'auto'
+    if isinstance(headers, dict):
+        headers = json.dumps(headers, ensure_ascii=False)
+    extra = {
+        'model': (model or '').strip(),
+        'protocol': proto,
+        'auth_style': style,
+        'headers': (headers or '').strip(),
+    }
+    max_tokens_int = _coerce_int(max_tokens)
+    if max_tokens_int:
+        extra['max_tokens'] = max_tokens_int
+    temperature_float = _coerce_float(temperature)
+    if temperature_float is not None:
+        extra['temperature'] = temperature_float
+    if system_prompt:
+        extra['system_prompt'] = system_prompt
+    return json.dumps(extra, ensure_ascii=False)
+
+
+def parse_extra_headers(raw):
+    """解析自定义请求头：支持 JSON 对象文本，也支持每行 Key: Value。"""
+    if not raw:
+        return {}
+    if isinstance(raw, dict):
+        return {str(k): str(v) for k, v in raw.items()}
+    text = str(raw).strip()
+    if not text:
+        return {}
+    try:
+        value = json.loads(text)
+        if isinstance(value, dict):
+            return {str(k): str(v) for k, v in value.items()}
+    except (ValueError, TypeError):
+        pass
+    parsed = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or ':' not in line:
+            continue
+        key, _, value = line.partition(':')
+        key = key.strip()
+        if key:
+            parsed[key] = value.strip()
+    return parsed
+
+
+def normalize_ai_endpoint(base_url, protocol=AI_PROTOCOL_OPENAI):
+    """把用户填写的地址补全成可直接 POST 的完整端点。
+
+    兼容这些写法（MagPie / NewAPI / one-api 的地址写法各不相同）：
+        https://gw.example.com                     -> …/v1/chat/completions
+        https://gw.example.com/v1                  -> …/v1/chat/completions
+        https://gw.example.com/v1/chat/completions -> 原样使用
+        https://gw.example.com/v1/messages         -> 原样使用（Anthropic）
+        gw.example.com                             -> 自动补 https://
+        localhost:11434                            -> 自动补 http://
     """
-    def get_model_config(model_name):
-        for mc in ai_config.model_configs:
-            if mc.model_name == model_name:
-                return mc
-        return None
+    suffix = '/messages' if protocol == AI_PROTOCOL_ANTHROPIC else '/chat/completions'
+    url = (base_url or '').strip()
+    if not url:
+        return DEFAULT_AI_ENDPOINTS.get(protocol, DEFAULT_AI_ENDPOINTS[AI_PROTOCOL_OPENAI])
+    if '://' not in url:
+        host = url.split('/')[0].split(':')[0].lower()
+        local_hosts = ('localhost', '127.0.0.1', '0.0.0.0', '[::1]', 'host.docker.internal')
+        private_lan = host.startswith('192.168.') or host.startswith('10.') or host.startswith('172.')
+        scheme = 'http' if host in local_hosts or private_lan else 'https'
+        url = f'{scheme}://{url}'
+    url = url.rstrip('/')
+    lowered = url.lower()
+    if lowered.endswith('/chat/completions') or lowered.endswith('/messages') or lowered.endswith('/completions'):
+        return url
+    if lowered.endswith('/v1') or lowered.endswith('/v2') or lowered.endswith('/v3') or lowered.endswith('/v4'):
+        return url + suffix
+    return url + '/v1' + suffix
 
-    if ai_config.selected_model == 'deepseek':
-        model_cfg = get_model_config('deepseek')
-        api_key = model_cfg.api_key if model_cfg else ''
-        url = "https://api.deepseek.com/v1/chat/completions"
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}"
-        }
-        data = {
-            "model": "deepseek-chat",
-            "messages": [
-                {"role": "system", "content": "你是一个专业的数据分析助手。请基于用户提供的数据，生成一份详细、专业、有洞察力的分析报告。"},
-                {"role": "user", "content": prompt}
-            ],
-            "temperature": 0.7,
-            "max_tokens": 4000
-        }
 
-        try:
-            response = requests.post(url, headers=headers, json=data, timeout=60)
-            response.raise_for_status()
-            result = response.json()
-            return result["choices"][0]["message"]["content"]
-        except Exception as e:
-            logger.error(f"DeepSeek API调用失败: {str(e)}")
-            raise Exception(f"DeepSeek API调用失败: {str(e)}")
+def build_ai_headers(api_key, protocol=AI_PROTOCOL_OPENAI, auth_style='auto', extra_headers=None):
+    """构造请求头。
 
-    elif ai_config.selected_model == 'doubao':
-        model_cfg = get_model_config('doubao')
-        api_key = model_cfg.api_key if model_cfg else ''
-        url = "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}"
-        }
-        data = {
-            "model": "doubao-seed-1-6-251015",
-            "messages": [
-                {"role": "system", "content": "你是一个专业的数据分析助手。请基于用户提供的数据，生成一份详细、专业、有洞察力的分析报告。"},
-                {"role": "user", "content": prompt}
-            ],
-            "temperature": 0.7,
-            "max_tokens": 4000
-        }
-
-        try:
-            response = requests.post(url, headers=headers, json=data, timeout=120)
-            response.raise_for_status()
-            result = response.json()
-            return result["choices"][0]["message"]["content"]
-        except Exception as e:
-            logger.error(f"豆包API调用失败: {str(e)}")
-            raise Exception(f"豆包API调用失败: {str(e)}")
-
-    elif ai_config.selected_model == 'qwen':
-        model_cfg = get_model_config('qwen')
-        api_key = model_cfg.api_key if model_cfg else ''
-        url = "https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation"
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}"
-        }
-        data = {
-            "model": "qwen-plus",
-            "input": {
-                "messages": [
-                    {"role": "system", "content": "你是一个专业的数据分析助手。请基于用户提供的数据，生成一份详细、专业、有洞察力的分析报告。"},
-                    {"role": "user", "content": prompt}
-                ]
-            },
-            "parameters": {
-                "temperature": 0.7,
-                "max_tokens": 4000
-            }
-        }
-
-        try:
-            logger.info(f"调用阿里云百炼API，模型: qwen-plus")
-            logger.info(f"请求URL: {url}")
-            logger.info(f"请求头: {headers}")
-            logger.info(f"请求数据: {json.dumps(data, ensure_ascii=False)[:200]}...")
-
-            response = requests.post(url, headers=headers, json=data, timeout=120)
-
-            logger.info(f"阿里云百炼API响应状态码: {response.status_code}")
-            logger.info(f"阿里云百炼API响应头: {dict(response.headers)}")
-            logger.info(f"阿里云百炼API响应内容: {response.text[:500]}...")
-
-            if response.status_code != 200:
-                raise Exception(f"阿里云百炼API调用失败，状态码: {response.status_code}，响应: {response.text[:200]}")
-
-            if not response.text:
-                raise Exception("阿里云百炼API返回空响应")
-
-            try:
-                result = response.json()
-                logger.info(f"阿里云百炼API响应JSON结构: {list(result.keys()) if isinstance(result, dict) else '非字典结构'}")
-            except ValueError as ve:
-                raise Exception(f"阿里云百炼API返回非JSON响应: {response.text[:200]}")
-
-            if isinstance(result, dict) and "code" in result and result["code"] != "200":
-                raise Exception(f"阿里云百炼API调用失败: {result.get('message', '未知错误')} (错误码: {result.get('code')})")
-
-            if isinstance(result, dict):
-                if "output" in result and "text" in result["output"]:
-                    return result["output"]["text"]
-                elif "choices" in result and len(result["choices"]) > 0:
-                    choice = result["choices"][0]
-                    if "message" in choice and "content" in choice["message"]:
-                        return choice["message"]["content"]
-                    elif "text" in choice:
-                        return choice["text"]
-                elif "data" in result and "choices" in result["data"] and len(result["data"]["choices"]) > 0:
-                    choice = result["data"]["choices"][0]
-                    if "message" in choice and "content" in choice["message"]:
-                        return choice["message"]["content"]
-
-            raise Exception(f"阿里云百炼API返回未知格式的响应: {str(result)[:200]}")
-        except requests.exceptions.RequestException as re:
-            logger.error(f"阿里云百炼API网络请求异常: {str(re)}")
-            raise Exception(f"阿里云百炼API网络请求异常: {str(re)}")
-        except Exception as e:
-            logger.error(f"阿里云百炼API调用失败: {str(e)}")
-            raise Exception(f"阿里云百炼API调用失败: {str(e)}")
-
-    elif ai_config.selected_model == 'glm':
-        model_cfg = get_model_config('glm')
-        api_key = model_cfg.api_key if model_cfg else ''
-        url = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}"
-        }
-        data = {
-            "model": "glm-4",
-            "messages": [
-                {"role": "system", "content": "你是一个专业的数据分析助手。请基于用户提供的数据，生成一份详细、专业、有洞察力的分析报告。"},
-                {"role": "user", "content": prompt}
-            ],
-            "temperature": 0.7,
-            "max_tokens": 4000
-        }
-
-        try:
-            logger.info(f"调用GLM API，URL: {url}")
-            response = requests.post(url, headers=headers, json=data, timeout=120)
-            logger.info(f"GLM API响应状态码: {response.status_code}")
-            logger.info(f"GLM API响应内容: {response.text[:500]}")
-            response.raise_for_status()
-            result = response.json()
-            return result["choices"][0]["message"]["content"]
-        except Exception as e:
-            logger.error(f"GLM API调用失败: {str(e)}")
-            raise Exception(f"GLM API调用失败: {str(e)}")
-
-    elif ai_config.selected_model == 'siliconflow':
-        model_cfg = get_model_config('siliconflow')
-        api_key = model_cfg.api_key if model_cfg else ''
-        model_name = model_cfg.extra_settings if model_cfg and model_cfg.extra_settings else 'Qwen/Qwen2.5-72B-Instruct'
-        url = "https://api.siliconflow.cn/v1/chat/completions"
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}"
-        }
-        data = {
-            "model": model_name,
-            "messages": [
-                {"role": "system", "content": "你是一个专业的数据分析助手。请基于用户提供的数据，生成一份详细、专业、有洞察力的分析报告。"},
-                {"role": "user", "content": prompt}
-            ],
-            "temperature": 0.7,
-            "max_tokens": 4000
-        }
-
-        try:
-            logger.info(f"调用硅基流动API，URL: {url}")
-            response = requests.post(url, headers=headers, json=data, timeout=120)
-            logger.info(f"硅基流动API响应状态码: {response.status_code}")
-            logger.info(f"硅基流动API响应内容: {response.text[:500]}")
-            response.raise_for_status()
-            result = response.json()
-            return result["choices"][0]["message"]["content"]
-        except Exception as e:
-            logger.error(f"硅基流动API调用失败: {str(e)}")
-            raise Exception(f"硅基流动API调用失败: {str(e)}")
-
-    elif ai_config.selected_model == 'gitee':
-        model_cfg = get_model_config('gitee')
-        api_key = model_cfg.api_key if model_cfg else ''
-        model_name = model_cfg.extra_settings if model_cfg and model_cfg.extra_settings else 'DeepSeek-V3'
-        url = "https://ai.gitee.com/v1/chat/completions"
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}"
-        }
-        data = {
-            "model": model_name,
-            "messages": [
-                {"role": "system", "content": "你是一个专业的数据分析助手。请基于用户提供的数据，生成一份详细、专业、有洞察力的分析报告。"},
-                {"role": "user", "content": prompt}
-            ],
-            "temperature": 0.7,
-            "max_tokens": 4000
-        }
-
-        try:
-            logger.info(f"调用魔力方舟(Gitee AI)API，URL: {url}，模型: {model_name}")
-            response = requests.post(url, headers=headers, json=data, timeout=120)
-            logger.info(f"魔力方舟API响应状态码: {response.status_code}")
-            response.raise_for_status()
-            result = response.json()
-            return result["choices"][0]["message"]["content"]
-        except Exception as e:
-            logger.error(f"魔力方舟API调用失败: {str(e)}")
-            raise Exception(f"魔力方舟API调用失败: {str(e)}")
-
-    elif ai_config.selected_model == 'ollama':
-        model_cfg = get_model_config('ollama')
-        api_url = model_cfg.api_url if model_cfg else 'http://localhost:11434'
-        extra_settings = model_cfg.extra_settings if model_cfg else ''
-        ollama_model = extra_settings if extra_settings else 'llama3.2'
-        if not api_url.startswith('http'):
-            api_url = 'http://' + api_url
-        url = f"{api_url.rstrip('/')}/v1/chat/completions"
-        headers = {
-            "Content-Type": "application/json"
-        }
-        data = {
-            "model": ollama_model,
-            "messages": [
-                {"role": "system", "content": "你是一个专业的数据分析助手。请基于用户提供的数据，生成一份详细、专业、有洞察力的分析报告。"},
-                {"role": "user", "content": prompt}
-            ],
-            "temperature": 0.7,
-            "max_tokens": 4000
-        }
-
-        try:
-            logger.info(f"调用Ollama API，URL: {url}，模型: {ollama_model}")
-            response = requests.post(url, headers=headers, json=data, timeout=180)
-            logger.info(f"Ollama API响应状态码: {response.status_code}")
-            response.raise_for_status()
-            result = response.json()
-            return result["choices"][0]["message"]["content"]
-        except Exception as e:
-            logger.error(f"Ollama API调用失败: {str(e)}")
-            raise Exception(f"Ollama API调用失败: {str(e)}")
-
+    auth_style:
+        auto     —— 按协议选择：openai 用 Authorization: Bearer；
+                    anthropic 用 x-api-key + anthropic-version
+        bearer   —— 只用 Authorization: Bearer（部分 Claude 中转也走 Bearer）
+        x-api-key—— 只用 x-api-key
+        both     —— 两种都带（兼容要求不一的网关）
+    """
+    headers = {'Content-Type': 'application/json', 'Accept': 'application/json'}
+    style = (auth_style or 'auto').strip().lower() or 'auto'
+    key = (api_key or '').strip()
+    if protocol == AI_PROTOCOL_ANTHROPIC:
+        headers['anthropic-version'] = ANTHROPIC_API_VERSION
+        if key:
+            if style in ('auto', 'x-api-key', 'both'):
+                headers['x-api-key'] = key
+            if style in ('bearer', 'both'):
+                headers['Authorization'] = f'Bearer {key}'
     else:
-        raise Exception(f"不支持的AI模型: {ai_config.selected_model}")
+        if key:
+            if style in ('auto', 'bearer', 'both'):
+                headers['Authorization'] = f'Bearer {key}'
+            if style in ('x-api-key', 'both'):
+                headers['x-api-key'] = key
+    for name, value in parse_extra_headers(extra_headers).items():
+        headers[name] = value
+    return headers
+
+
+def extract_ai_text(result, protocol=AI_PROTOCOL_OPENAI):
+    """从响应 JSON 中取出正文，兼容各种中转的包装形态。"""
+    if not isinstance(result, dict):
+        return ''
+
+    if protocol == AI_PROTOCOL_ANTHROPIC:
+        blocks = result.get('content')
+        if isinstance(blocks, list):
+            parts, thinking = [], []
+            for block in blocks:
+                if not isinstance(block, dict):
+                    continue
+                block_type = str(block.get('type') or 'text')
+                if block_type == 'text':
+                    parts.append(str(block.get('text') or ''))
+                elif block_type in ('thinking', 'reasoning'):
+                    thinking.append(str(block.get('thinking') or block.get('text') or ''))
+            text = ''.join(parts).strip()
+            if text:
+                return text
+            # 只返回了思考块时退而取之，避免前端拿到空报告
+            fallback = ''.join(thinking).strip()
+            if fallback:
+                return fallback
+
+    containers = [result]
+    data = result.get('data')
+    if isinstance(data, dict):
+        containers.append(data)
+
+    for container in containers:
+        choices = container.get('choices')
+        if isinstance(choices, list) and choices:
+            choice = choices[0]
+            if isinstance(choice, dict):
+                message = choice.get('message')
+                if isinstance(message, dict):
+                    content = message.get('content')
+                    if isinstance(content, list):
+                        content = ''.join(
+                            str(part.get('text') or '')
+                            for part in content if isinstance(part, dict)
+                        )
+                    if isinstance(content, str) and content.strip():
+                        return content
+                    # 推理模型（如 deepseek-r1）可能只给 reasoning_content
+                    reasoning = message.get('reasoning_content')
+                    if isinstance(reasoning, str) and reasoning.strip():
+                        return reasoning
+                text = choice.get('text')
+                if isinstance(text, str) and text.strip():
+                    return text
+        # 兼容 DashScope 原生 output.text（历史配置仍在使用时）
+        output = container.get('output')
+        if isinstance(output, dict):
+            output_text = output.get('text')
+            if isinstance(output_text, str) and output_text.strip():
+                return output_text
+    return ''
+
+
+def resolve_ai_request(ai_config):
+    """把一条 AI 配置翻译成一次具体的请求参数。
+
+    返回 dict：provider / label / protocol / url / model / headers / payload 构造所需参数 / timeout
+    """
+    provider = (getattr(ai_config, 'selected_model', '') or '').strip()
+    spec = AI_PROVIDER_SPECS.get(provider)
+    if not spec:
+        raise Exception(f'不支持的AI模型: {provider or "(空)"}')
+
+    model_cfg = None
+    for config_item in (getattr(ai_config, 'model_configs', None) or []):
+        if config_item.model_name == provider:
+            model_cfg = config_item
+            break
+
+    api_key = (model_cfg.api_key or '').strip() if model_cfg else ''
+    api_url = (model_cfg.api_url or '').strip() if model_cfg else ''
+    extra = parse_extra_settings(model_cfg.extra_settings if model_cfg else '')
+
+    protocol = (str(extra.get('protocol') or spec.get('protocol') or AI_PROTOCOL_OPENAI)).strip().lower()
+    if protocol not in AI_PROTOCOLS:
+        protocol = AI_PROTOCOL_OPENAI
+
+    url = normalize_ai_endpoint(api_url or spec.get('url') or '', protocol)
+    model_name = str(extra.get('model') or spec.get('model') or '').strip()
+    if not model_name:
+        model_name = 'gpt-4o-mini' if protocol == AI_PROTOCOL_OPENAI else 'claude-3-5-sonnet-20241022'
+
+    auth_style = str(extra.get('auth_style') or 'auto').strip().lower() or 'auto'
+    headers = build_ai_headers(api_key, protocol, auth_style, extra.get('headers'))
+
+    return {
+        'provider': provider,
+        'label': spec.get('label') or 'AI模型',
+        'protocol': protocol,
+        'url': url,
+        'model': model_name,
+        'headers': headers,
+        'temperature': _coerce_float(extra.get('temperature'), 0.7),
+        'max_tokens': _coerce_int(extra.get('max_tokens'), 4000) or 4000,
+        'system_prompt': extra.get('system_prompt') or DEFAULT_AI_SYSTEM_PROMPT,
+        'timeout': _coerce_int(extra.get('timeout'), spec.get('timeout', 120)) or 120,
+        'api_key': api_key,
+        'api_url': api_url,
+        'extra': extra,
+    }
+
+
+def ai_config_ready(ai_config):
+    """判断当前选中的模型配置是否具备发起调用的条件。
+
+    Ollama 与自定义中转允许不填密钥（本地服务 / 无鉴权网关），
+    此时只要填了地址即可；其余服务商必须有密钥。
+    """
+    if not ai_config or not getattr(ai_config, 'selected_model', ''):
+        return False
+    provider = ai_config.selected_model
+    spec = AI_PROVIDER_SPECS.get(provider)
+    if not spec:
+        return False
+    model_cfg = None
+    for config_item in (getattr(ai_config, 'model_configs', None) or []):
+        if config_item.model_name == provider:
+            model_cfg = config_item
+            break
+    if not model_cfg:
+        return False
+    if (model_cfg.api_key or '').strip():
+        return True
+    if spec.get('auth_optional') and (model_cfg.api_url or '').strip():
+        return True
+    return False
+
+
+def call_ai_model(prompt, ai_config):
+    """调用AI模型生成分析报告。
+
+    所有服务商与第三方中转都走同一套逻辑：
+      1) resolve_ai_request() 解析出协议、端点、模型、请求头；
+      2) 按协议组织 payload（OpenAI messages / Anthropic messages+system）；
+      3) 统一解析响应并提取正文。
+    这样更换网关地址或改用 Anthropic 协议都只需改配置，不需改代码。
+    """
+    plan = resolve_ai_request(ai_config)
+    label = plan['label']
+    protocol = plan['protocol']
+
+    if protocol == AI_PROTOCOL_ANTHROPIC:
+        payload = {
+            'model': plan['model'],
+            'system': plan['system_prompt'],
+            'messages': [{'role': 'user', 'content': prompt}],
+            'temperature': plan['temperature'],
+            'max_tokens': plan['max_tokens'],
+        }
+    else:
+        payload = {
+            'model': plan['model'],
+            'messages': [
+                {'role': 'system', 'content': plan['system_prompt']},
+                {'role': 'user', 'content': prompt},
+            ],
+            'temperature': plan['temperature'],
+            'max_tokens': plan['max_tokens'],
+        }
+
+    logger.info(
+        '调用%s [provider=%s, protocol=%s] URL: %s，模型: %s，超时: %ss',
+        label, plan['provider'], protocol, plan['url'], plan['model'], plan['timeout']
+    )
+
+    try:
+        response = requests.post(plan['url'], headers=plan['headers'], json=payload, timeout=plan['timeout'])
+    except requests.exceptions.RequestException as e:
+        logger.error('%s 网络请求失败: %s', label, e)
+        raise Exception(f'{label} 网络请求失败: {e}（地址：{plan["url"]}）')
+
+    if response.status_code >= 400:
+        detail = (response.text or '').strip()[:300]
+        logger.error('%s 返回错误状态码 %s: %s', label, response.status_code, detail)
+        raise Exception(f'{label} 调用失败（HTTP {response.status_code}）: {detail}')
+
+    try:
+        result = response.json()
+    except ValueError:
+        detail = (response.text or '').strip()[:300]
+        logger.error('%s 返回非 JSON 响应: %s', label, detail)
+        raise Exception(f'{label} 返回非 JSON 响应: {detail}')
+
+    text = extract_ai_text(result, protocol)
+    if not text or not text.strip():
+        brief = json.dumps(result, ensure_ascii=False)[:300]
+        logger.error('%s 返回内容为空: %s', label, brief)
+        raise Exception(f'{label} 返回内容为空，原始响应: {brief}')
+    return text
 
 # 创建Jinja2环境用于后台线程渲染模板
 _template_env = None
@@ -1053,20 +1248,15 @@ def perform_analysis_with_custom_prompt(task_id, ai_config_id, custom_prompt):
                 }
             return
         
-        # 验证AI配置是否正确
-        model_api_key = None
-        for mc in ai_config.model_configs:
-            if mc.model_name == ai_config.selected_model:
-                model_api_key = mc.api_key
-                break
-        if not model_api_key:
-            model_name_map = {'deepseek': 'DeepSeek', 'doubao': '豆包', 'qwen': '阿里云百炼', 'glm': '智谱AI', 'siliconflow': '硅基流动', 'ollama': 'Ollama'}
+        # 验证AI配置是否具备调用条件（Ollama / 自定义中转允许不填密钥）
+        if not ai_config_ready(ai_config):
+            model_label = AI_MODEL_LABELS.get(ai_config.selected_model, ai_config.selected_model)
             with progress_lock:
                 analysis_progress[task_id] = {
                     'status': 'error',
-                    'message': f"{model_name_map.get(ai_config.selected_model, ai_config.selected_model)} API密钥未配置"
+                    'message': f'{model_label} 配置不完整（缺少 API Key 或 API 地址）'
                 }
-            logging.error(f"任务 {task_id}：{model_name_map.get(ai_config.selected_model, ai_config.selected_model)} API密钥未配置")
+            logging.error(f'任务 {task_id}：{model_label} 配置不完整')
             return
         
         logging.info(f"任务 {task_id}：使用模型 {ai_config.selected_model}")
@@ -1092,7 +1282,11 @@ def perform_analysis_with_custom_prompt(task_id, ai_config_id, custom_prompt):
         logging.info(f"任务 {task_id}：调用AI模型进行分析")
         
         # 设置AI调用的超时时间，根据模型类型调整
-        timeout_seconds = 120 if ai_config.selected_model == 'deepseek' else (120 if ai_config.selected_model == 'qwen' else 90)
+        # 中转网关与本地模型通常更慢，单独放宽超时
+        if ai_config.selected_model in ('ollama', 'custom'):
+            timeout_seconds = 180
+        else:
+            timeout_seconds = 120
         
         # 带超时的AI模型调用
         @timeout(seconds=timeout_seconds, error_message=f"调用{ai_config.selected_model}模型超时（{timeout_seconds}秒）")
@@ -1415,15 +1609,10 @@ def generate_report(task_id):
             flash('请先在配置页面设置AI模型和API密钥', 'warning')
             return redirect(url_for('profile'))
         
-        # 针对不同模型验证必需的API密钥
-        model_api_key = None
-        for mc in ai_config.model_configs:
-            if mc.model_name == ai_config.selected_model:
-                model_api_key = mc.api_key
-                break
-        if not model_api_key:
-            model_name_map = {'deepseek': 'DeepSeek', 'doubao': '豆包', 'qwen': '阿里云百炼', 'glm': '智谱AI', 'siliconflow': '硅基流动', 'ollama': 'Ollama'}
-            flash(f'请先配置{model_name_map.get(ai_config.selected_model, ai_config.selected_model)} API密钥', 'warning')
+        # 验证配置完整性（Ollama / 自定义中转允许不填密钥）
+        if not ai_config_ready(ai_config):
+            model_label = AI_MODEL_LABELS.get(ai_config.selected_model, ai_config.selected_model)
+            flash(f'请先完善{model_label} 的 API Key 或 API 地址配置', 'warning')
             return redirect(url_for('profile'))
         
         # 获取提示词
@@ -1463,7 +1652,10 @@ def generate_report(task_id):
             progress_message = "正在使用AI模型分析数据..."
             
             # 设置超时时间
-            timeout_seconds = 120 if ai_config.selected_model == 'deepseek' else 90
+            if ai_config.selected_model in ('ollama', 'custom'):
+                timeout_seconds = 180
+            else:
+                timeout_seconds = 120
             
             # 调用AI模型
             @timeout(seconds=timeout_seconds, error_message=f"调用{ai_config.selected_model}模型超时（{timeout_seconds}秒）")
@@ -2418,14 +2610,42 @@ def test_api_key():
         return response
 
     try:
-        data = request.get_json()
-        model = data.get('model')
-        api_key = data.get('api_key', '')
-        api_url = data.get('api_url', '')
-        model_name = data.get('model_name', '')
+        data = request.get_json(silent=True) or {}
+        model = (data.get('model') or '').strip()
+        api_key = (data.get('api_key') or '').strip()
+        api_url = (data.get('api_url') or '').strip()
+        model_name = (data.get('model_name') or '').strip()
+        protocol = (data.get('protocol') or AI_PROTOCOL_OPENAI).strip().lower()
+        auth_style = (data.get('auth_style') or 'auto').strip().lower()
+        headers_raw = data.get('headers') or ''
+        max_tokens = data.get('max_tokens') or ''
+        temperature = data.get('temperature') or ''
 
         if not model:
             return jsonify({'success': False, 'error': '缺少必要参数'}), 400
+
+        spec = AI_PROVIDER_SPECS.get(model)
+        if not spec:
+            return jsonify({'success': False, 'error': f'不支持的AI模型: {model}'}), 400
+
+        # 自定义中转与 Ollama 必须提供地址；内置服务商必须有密钥（无鉴权网关除外）
+        if model in ('custom', 'ollama') and not api_url:
+            return jsonify({'success': False, 'error': '请先填写 API 地址'}), 400
+        if not spec.get('auth_optional') and not api_key:
+            return jsonify({'success': False, 'error': '请先填写 API Key'}), 400
+
+        # 自定义中转把协议/认证方式/请求头一起打包进 extra_settings
+        if model == 'custom':
+            extra_settings = make_custom_extra_settings(
+                model=model_name,
+                protocol=protocol,
+                auth_style=auth_style,
+                headers=headers_raw,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
+        else:
+            extra_settings = model_name
 
         class TestModelConfig:
             def __init__(self, model_name, api_key, api_url, extra_settings):
@@ -2435,11 +2655,11 @@ def test_api_key():
                 self.extra_settings = extra_settings
 
         class TestAIConfig:
-            def __init__(self, model, api_key, api_url, model_name):
+            def __init__(self, model, api_key, api_url, extra_settings):
                 self.selected_model = model
-                self.model_configs = [TestModelConfig(model, api_key, api_url, model_name or ('llama3.2' if model == 'ollama' else ''))]
+                self.model_configs = [TestModelConfig(model, api_key, api_url, extra_settings)]
 
-        test_config = TestAIConfig(model, api_key, api_url, model_name)
+        test_config = TestAIConfig(model, api_key, api_url, extra_settings)
 
         test_prompt = '这是一个API密钥测试，请回复"测试成功"'
 
@@ -3892,26 +4112,44 @@ def profile():
 
                 db.query(AIModelConfig).filter_by(ai_config_id=ai_config.id).delete()
 
+                # 自定义（第三方中转）：协议、认证方式、请求头等打包进 extra_settings
+                custom_extra_settings = make_custom_extra_settings(
+                    model=request.form.get('custom_model', ''),
+                    protocol=request.form.get('custom_protocol', AI_PROTOCOL_OPENAI),
+                    auth_style=request.form.get('custom_auth_style', 'auto'),
+                    headers=request.form.get('custom_headers', ''),
+                    max_tokens=request.form.get('custom_max_tokens', ''),
+                    temperature=request.form.get('custom_temperature', ''),
+                )
+
+                # 内置服务商同样支持填写「API 地址」把请求导流到中转站，
+                # 留空则使用 AI_PROVIDER_SPECS 中的官方端点。
                 model_configs = [
-                    ('deepseek', request.form.get('deepseek_api_key', ''), '', ''),
-                    ('doubao', request.form.get('doubao_api_key', ''), '', ''),
-                    ('qwen', request.form.get('qwen_api_key', ''), '', ''),
-                    ('glm', request.form.get('glm_api_key', ''), '', ''),
-                    ('siliconflow', request.form.get('siliconflow_api_key', ''), '', request.form.get('siliconflow_model', 'Qwen/Qwen2.5-72B-Instruct')),
-                    ('gitee', request.form.get('gitee_api_key', ''), '', request.form.get('gitee_model', 'DeepSeek-V3')),
+                    ('deepseek', request.form.get('deepseek_api_key', ''), request.form.get('deepseek_api_url', ''), ''),
+                    ('doubao', request.form.get('doubao_api_key', ''), request.form.get('doubao_api_url', ''), ''),
+                    ('qwen', request.form.get('qwen_api_key', ''), request.form.get('qwen_api_url', ''), ''),
+                    ('glm', request.form.get('glm_api_key', ''), request.form.get('glm_api_url', ''), ''),
+                    ('siliconflow', request.form.get('siliconflow_api_key', ''), request.form.get('siliconflow_api_url', ''), request.form.get('siliconflow_model', 'Qwen/Qwen2.5-72B-Instruct')),
+                    ('gitee', request.form.get('gitee_api_key', ''), request.form.get('gitee_api_url', ''), request.form.get('gitee_model', 'DeepSeek-V3')),
                     ('ollama', '', request.form.get('ollama_api_url', 'http://localhost:11434'), request.form.get('ollama_model', 'llama3.2')),
+                    ('custom', request.form.get('custom_api_key', ''), request.form.get('custom_api_url', ''), custom_extra_settings),
                 ]
 
                 for model_name, api_key, api_url, extra_settings in model_configs:
-                    if api_key or api_url:
-                        model_cfg = AIModelConfig(
-                            ai_config_id=ai_config.id,
-                            model_name=model_name,
-                            api_key=api_key,
-                            api_url=api_url,
-                            extra_settings=extra_settings
-                        )
-                        db.add(model_cfg)
+                    # 自定义中转即使暂时没有密钥也保存，方便先存地址与模型名
+                    has_content = bool(api_key or api_url)
+                    if model_name == 'custom' and parse_extra_settings(extra_settings).get('model'):
+                        has_content = True
+                    if not has_content:
+                        continue
+                    model_cfg = AIModelConfig(
+                        ai_config_id=ai_config.id,
+                        model_name=model_name,
+                        api_key=(api_key or '').strip(),
+                        api_url=(api_url or '').strip(),
+                        extra_settings=extra_settings
+                    )
+                    db.add(model_cfg)
 
                 db.commit()
                 flash('AI配置更新成功', 'success')
@@ -4017,9 +4255,14 @@ def profile():
             for mc in ai_config.model_configs:
                 model_configs_dict[mc.model_name] = mc
 
+        # 自定义（第三方中转）配置在库里是 JSON，模板里需要拆开渲染
+        custom_extra = {}
+        if 'custom' in model_configs_dict:
+            custom_extra = parse_extra_settings(model_configs_dict['custom'].extra_settings)
+
         qf_config = db.query(QFConfig).first()
 
-        return render_template('profile.html', user=current_user, ai_config=ai_config, model_configs_dict=model_configs_dict, qf_config=qf_config, upload_default_max_size=cfg.DEFAULT_MAX_FILE_SIZE, upload_default_extensions=cfg.DEFAULT_ALLOWED_EXTENSIONS, api_file_upload_enabled=cfg.API_FILE_UPLOAD_ENABLED)
+        return render_template('profile.html', user=current_user, ai_config=ai_config, model_configs_dict=model_configs_dict, custom_extra=custom_extra, qf_config=qf_config, upload_default_max_size=cfg.DEFAULT_MAX_FILE_SIZE, upload_default_extensions=cfg.DEFAULT_ALLOWED_EXTENSIONS, api_file_upload_enabled=cfg.API_FILE_UPLOAD_ENABLED)
     finally:
         db.close()
 
@@ -4044,18 +4287,8 @@ def smart_analyze(task_id):
         # 检查是否有AI配置
         ai_config = db.query(AIConfig).first()
         
-        # 检查是否有APIKEY
-        has_api_key = False
-        if ai_config and ai_config.selected_model:
-            model_cfg = db.query(AIModelConfig).filter_by(
-                ai_config_id=ai_config.id,
-                model_name=ai_config.selected_model
-            ).first()
-            if model_cfg:
-                if model_cfg.api_key:
-                    has_api_key = True
-                elif model_cfg.api_url and ai_config.selected_model == 'ollama':
-                    has_api_key = True
+        # 检查当前模型配置是否完整（Ollama / 自定义中转允许不填密钥）
+        has_api_key = ai_config_ready(ai_config) if ai_config else False
         
         # 读取附件内容（如果有）
         file_content = None

@@ -29,6 +29,37 @@ QuickForm是一个由温州科技高级中学和温州大学联合开发的开�
 - 所有API与WS接口响应均携带 `help` 字段，指向 `/tutorials` 教程页，方便AI智能体自助获取帮助；
 - 安全加固：默认口令强制修改、会话密钥自动生成、跨站写请求拦截、破坏性操作二次确认并自动备份（详见下方「安全与数据保护」）；
 - 提交幂等：网络卡顿/重试不再产生重复数据；数据量增长时大屏与导出改用分页读取；
+- 新增「自定义 / 第三方中转」AI 配置，兼容 OpenAI 与 Anthropic 两种协议（MagPie 网关、NewAPI、one-api 等），内置服务商也支持填写自定义 API 地址走中转（详见下方「第三方 AI 中转配置」）；
+
+## 第三方 AI 中转配置（OpenAI / Anthropic 兼容）
+
+除官方服务商外，本项目支持把「智能分析」接到任意 OpenAI 或 Anthropic 兼容的第三方网关（MagPie 网关、NewAPI / one-api 中转站、自建 LiteLLM 等）。
+
+在「个人中心 → AI配置 → 选择AI模型」中选择 **自定义 / 第三方中转（OpenAI、Anthropic 兼容）**，填写下列字段即可：
+
+| 字段 | 说明 |
+| --- | --- |
+| 协议类型 | `OpenAI 兼容`（`/v1/chat/completions`）或 `Anthropic 兼容`（`/v1/messages`） |
+| API 地址 | 中转站地址，可只填根域名或 `/v1`，系统会自动补全为完整端点 |
+| API Key | 中转站生成的密钥；自建无鉴权网关可留空 |
+| 模型名称 | 中转站「模型列表」里显示的模型标识，大小写敏感 |
+| 认证方式 | 自动 / 仅 Bearer / 仅 x-api-key / 两者都带，用于适配要求不一的网关 |
+| 额外请求头 | JSON 或每行 `Key: Value`，部分网关要求 `X-Title` / `X-Org` 等标识 |
+| 最大输出 tokens / 温度 | 可选，留空使用默认值（4000 / 0.7） |
+
+地址写法兼容以下四种形式，无需纠结要不要带 `/v1`：
+
+```
+https://gw.example.com                        -> https://gw.example.com/v1/chat/completions
+https://gw.example.com/v1                     -> https://gw.example.com/v1/chat/completions
+https://gw.example.com/v1/chat/completions    -> 原样使用
+https://gw.example.com/v1/messages            -> 原样使用（Anthropic 协议）
+```
+
+内置服务商（DeepSeek、豆包、百炼、智谱、硅基流动、魔力方舟、Ollama）各自也有「高级：自定义 API 地址」一栏，
+填入中转地址后，官方密钥 + 中转地址的组合同样可用，例如让 DeepSeek 走 NewAPI 计费。
+
+点击「测试连接」会真实发一次对话请求，成功后可一键保存。更详细的示例与排错见 [docs/第三方AI中转配置.md](docs/第三方AI中转配置.md)。
 
 ## 系统要求
 
