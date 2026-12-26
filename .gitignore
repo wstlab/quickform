@@ -1,2 +1,10 @@
 # 去除mac中的奇怪文件
 *.DS_Store 
+
+# 首次运行自动生成的会话密钥（不要提交）
+.secret_key
+
+
+# SQLite WAL 运行时副文件
+*.db-shm
+*.db-wal

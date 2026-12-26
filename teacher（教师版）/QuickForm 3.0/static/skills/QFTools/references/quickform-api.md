@@ -220,26 +220,56 @@ QuickForm 3.0 返回标准 JSON（在线版与校园版 / 教师版一致）：
 |------|------|
 | `GET <BASE>/api/<apiid>` | 最新 3 条提交数据 |
 | `GET <BASE>/api/<apiid>/count` | 提交总数 |
+| `GET <BASE>/api/<apiid>/all?limit=&offset=` | 分页拉取（默认 500 条，上限 5000） |
+| `GET <BASE>/api/<apiid>/all?since_id=` | 只取比该 id 更新的记录（推荐轮询用） |
+
+> 返回里的 `total_submissions` 是全量条数，`returned` 是本次返回条数，`has_more` / `next_offset` 用于翻页，
+> `last_id` 可直接作为下次的 `since_id`。旧的「一次拿全量」用法仍可用，但数据多时很慢。
 
 ### 页面端代码模板
 
 ```javascript
-// 提交
-async function submitData(formData) {
-  const response = await fetch('SUBMIT_URL', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(formData)
-  });
-  return response.json();
+// 幂等键：页面加载时生成一次，同一次提交的所有重试都复用同一个值。
+// 网络卡顿时浏览器重试、用户连点，服务端靠它识别「同一次提交」，不会写两条。
+const clientId = crypto.randomUUID
+  ? crypto.randomUUID()
+  : Date.now().toString(36) + Math.random().toString(36).slice(2);
+
+// 提交：带幂等键 + 超时 + 有限重试
+async function submitData(formData, { retries = 2, timeoutMs = 15000 } = {}) {
+  const body = JSON.stringify({ ...formData, _client_id: clientId });
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch('SUBMIT_URL', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': clientId          // 也可只放在请求头里
+        },
+        body,
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+      return await response.json();          // 重复到达时返回 { duplicate: true }
+    } catch (e) {
+      clearTimeout(timer);
+      if (attempt === retries) throw e;      // 重试用尽才报错给用户
+      await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
+    }
+  }
 }
 
-// 大屏拉取
-async function fetchData() {
-  const response = await fetch('FETCH_URL');
-  const data = await response.json();
-  // data.submissions 为提交记录数组
-  return data;
+// 大屏拉取：首次分页，之后用 since_id 只取新增
+async function fetchData(sinceId) {
+  const url = sinceId
+    ? FETCH_URL + '/all?since_id=' + sinceId
+    : FETCH_URL + '/all?limit=500';
+  const response = await fetch(url);
+  return response.json();
+  // submissions: 记录数组; total_submissions: 总条数;
+  // has_more/next_offset: 翻页; last_id: 下次的 since_id
 }
 ```
 
