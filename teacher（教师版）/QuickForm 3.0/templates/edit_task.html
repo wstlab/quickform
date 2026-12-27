@@ -25,6 +25,23 @@
                         <textarea class="form-control" id="description" name="description" rows="4" style="border-radius: 8px;">{{ task.description }}</textarea>
                     </div>
 
+                    <div class="mb-4" style="border: 1px solid #e5e7eb; border-radius: 10px; padding: 1rem; background: #fafafa;">
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="is_public" name="is_public" value="1" {% if task.is_public is not sameas false %}checked{% endif %}>
+                            <label class="form-check-label" for="is_public" style="font-weight: 500;">
+                                {{ _('允许持有链接的人读取本任务数据') }}
+                            </label>
+                        </div>
+                        <div class="text-muted mt-2" style="font-size: 0.875rem; line-height: 1.7;">
+                            <div>{{ _('关闭后，访问 /api/<任务ID>/all、实时推送、学生附件都需要携带令牌，教师登录状态下仍可直接查看。') }}</div>
+                            <div class="mt-1">{{ _('访问令牌') }}：<code>{{ task.read_token or '—' }}</code></div>
+                            {% if task.is_public is sameas false %}
+                            <div>{{ _('分享链接需追加') }} <code>?token={{ task.read_token }}</code></div>
+                            {% endif %}
+                            <label class="form-check-label mt-2"><input type="checkbox" name="rotate_token" value="1"> {{ _('保存时重新生成令牌（旧链接立即失效）') }}</label>
+                        </div>
+                    </div>
+
                     <!-- 已有附件列表 -->
                     {% if task.attachments %}
                     <div id="attachments-section" class="mb-4" style="border: 2px solid #e5e7eb; border-radius: 12px; padding: 1.5rem; background-color: #fafafa;">
