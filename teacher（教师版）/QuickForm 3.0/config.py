@@ -1,11 +1,61 @@
 import os
+import re
+import secrets
 from dotenv import load_dotenv
 
 load_dotenv()
 
-# Flask 应用密钥，用于会话加密等安全功能
-# 生产环境建议通过环境变量设置，避免使用默认值
-SECRET_KEY = os.getenv('SECRET_KEY', 'dev_secret_key')
+_APP_DIR = os.path.dirname(os.path.abspath(__file__))
+_SECRET_KEY_FILE = os.path.join(_APP_DIR, '.secret_key')
+
+
+def _load_or_create_secret_key():
+    """获取 Flask 会话密钥：环境变量 > .env > 本地密钥文件 > 首次生成。
+
+    原先缺省值是公开常量 'dev_secret_key'，任何人都能拿它伪造 session Cookie 直接登录后台。
+    这里改为首次运行生成随机密钥并落盘（.secret_key，已在 .gitignore 中忽略），
+    既消除默认值风险，也不会因为重启导致所有人掉登录。
+    """
+    key = (os.getenv('SECRET_KEY') or '').strip()
+    if key and key != 'dev_secret_key':
+        return key
+
+    env_path = os.path.join(_APP_DIR, '.env')
+    if os.path.exists(env_path):
+        try:
+            with open(env_path, 'r', encoding='utf-8') as f:
+                for line in f:
+                    if line.strip().startswith('SECRET_KEY='):
+                        value = line.split('=', 1)[1].strip().strip('"').strip("'")
+                        if value and value != 'dev_secret_key':
+                            return value
+        except OSError:
+            pass
+
+    if os.path.exists(_SECRET_KEY_FILE):
+        try:
+            with open(_SECRET_KEY_FILE, 'r', encoding='utf-8') as f:
+                value = f.read().strip()
+            if value:
+                return value
+        except OSError:
+            pass
+
+    new_key = secrets.token_hex(32)
+    try:
+        with open(_SECRET_KEY_FILE, 'w', encoding='utf-8') as f:
+            f.write(new_key)
+        try:
+            os.chmod(_SECRET_KEY_FILE, 0o600)
+        except OSError:
+            pass
+    except OSError:
+        pass
+    return new_key
+
+
+# Flask 应用密钥，用于会话加密等安全功能（首次运行自动生成并持久化）
+SECRET_KEY = _load_or_create_secret_key()
 
 # SQLite 数据库连接地址
 # 格式: sqlite:///相对路径 或 sqlite:////绝对路径
@@ -45,7 +95,15 @@ DEFAULT_MAX_FILE_SIZE = 20
 
 # API 文件上传默认允许扩展名
 # 用户可在「上传文件设置」中自定义，此为缺省值
-DEFAULT_ALLOWED_EXTENSIONS = 'jpg,jpeg,png,gif,webp,wav,mp3,webm,mp4,txt,pdf,doc,docx,html,htm,xls,xlsx,txt,zip'
+# 注意：不含 html/htm —— 学生附件与任务页面同源托管，允许 HTML 会形成存储型 XSS。
+# 任务页面（教师上传）走 edit_task 里独立的 file/file_2 校验，不受此处影响。
+DEFAULT_ALLOWED_EXTENSIONS = 'jpg,jpeg,png,gif,webp,wav,mp3,webm,mp4,txt,pdf,doc,docx,xls,xlsx,zip'
+
+# 提交去重时间窗（秒）
+# 客户端未提供幂等键时，同一任务下「内容完全相同 + 来源 IP 相同」的提交，
+# 在该时间窗内只保留第一条，用于兜底网络重试造成的重复数据。
+# 设为 0 表示关闭内容指纹兜底（仍保留客户端幂等键去重）。
+DEDUP_WINDOW_SECONDS = int(os.getenv('DEDUP_WINDOW_SECONDS', '30'))
 
 # API 接口是否开启文件上传
 # True 表示允许通过 API 上传文件，False 表示禁止
