@@ -2,9 +2,8 @@ name: Build and publish GHCR image
 
 on:
   push:
-    # release 分支 = main（Docker 部署）+ AI 中转 + 安全加固，专用于产出完整功能的镜像；
-    # main 保持只含 Docker 改动，供上游 PR #5 审阅。镜像标签为分支名（release）与 sha-<短哈希>。
-    branches: [main, release]
+    # 镜像统一从 main 构建，只打 latest 与 sha-<短哈希> 两个标签
+    branches: [main]
     tags: ['v*']
   workflow_dispatch:
 
