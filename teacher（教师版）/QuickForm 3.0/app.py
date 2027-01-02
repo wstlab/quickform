@@ -760,6 +760,15 @@ AI_PROVIDER_SPECS = {
 AI_MODEL_LABELS = {key: value['label'] for key, value in AI_PROVIDER_SPECS.items()}
 
 
+def _ai_model_label(model_name):
+    """统一取展示名：内置查表；custom:<名称> 显示为「自定义中转 · 名称」"""
+    if model_name in AI_MODEL_LABELS:
+        return AI_MODEL_LABELS[model_name]
+    if model_name and model_name.startswith(CUSTOM_PROVIDER_PREFIX):
+        return '自定义中转 · ' + _strip_custom_prefix(model_name)
+    return model_name or 'AI模型'
+
+
 def _coerce_int(value, default=None):
     """宽松转 int，失败或空值返回 default。"""
     try:
@@ -978,21 +987,107 @@ def extract_ai_text(result, protocol=AI_PROTOCOL_OPENAI):
     return ''
 
 
+# 自定义中转端点的 model_name 前缀：AIModelConfig 里以 'custom:<名称>' 存一行，
+# 可同时存在多个端点；不带前缀的旧 'custom' 单行在读取时自动改写为 'custom:默认中转'。
+CUSTOM_PROVIDER_PREFIX = 'custom:'
+CUSTOM_ENDPOINT_MAX = 8
+
+
+def normalize_custom_endpoint_names(names):
+    """把卡片名称整理成合法且互不重复的 custom:<名称> 键，空名/重名自动编号"""
+    seen = {}
+    out = []
+    for raw in names:
+        name = re.sub(r'[\s#]+', ' ', str(raw or '')).strip()[:30]
+        if not name:
+            name = '默认中转'
+        base = name
+        n = 2
+        while name in seen:
+            name = f'{base} {n}'
+            n += 1
+        seen[name] = True
+        out.append(CUSTOM_PROVIDER_PREFIX + name)
+    return out[:CUSTOM_ENDPOINT_MAX]
+
+
+def _strip_custom_prefix(model_name):
+    """'custom:某名称' -> '某名称'；不带前缀时原样返回"""
+    text = str(model_name or '')
+    return text[len(CUSTOM_PROVIDER_PREFIX):] if text.startswith(CUSTOM_PROVIDER_PREFIX) else text
+
+
+def fetch_ai_models(api_key, api_url, protocol=AI_PROTOCOL_OPENAI, auth_style='auto', extra_headers=None, timeout=15):
+    """从网关拉取可用模型列表，返回 (models, error)。
+
+    OpenAI 兼容：GET {地址}/v1/models，响应 {"data": [{"id": "..."}]}
+    Anthropic 兼容：GET {地址}/v1/models?limit=100，响应 {"data": [{"id": "..."}]}
+    """
+    if not (api_url or '').strip():
+        return [], '请先填写 API 地址'
+
+    suffix = '/v1/models' if protocol == AI_PROTOCOL_ANTHROPIC else '/models'
+    url = normalize_ai_endpoint(api_url, protocol)
+    # normalize 出的是 chat/completions 或 messages 端点，统一改回模型列表路径
+    if url.endswith('/chat/completions'):
+        url = url[:-len('/chat/completions')] + '/models'
+    elif url.endswith('/messages'):
+        url = url[:-len('/messages')] + '/models'
+    elif url.endswith('/completions'):
+        url = url[:-len('/completions')] + '/models'
+    elif not url.endswith(suffix):
+        url = url + suffix
+    if protocol == AI_PROTOCOL_ANTHROPIC:
+        url += '?limit=100'
+
+    try:
+        result = requests.get(url, headers=build_ai_headers(api_key, protocol, auth_style, extra_headers), timeout=timeout)
+    except Exception as e:
+        return [], f'网络请求失败: {e}'
+
+    if result.status_code != 200:
+        snippet = (result.text or '')[:300]
+        return [], f'HTTP {result.status_code}: {snippet}'
+    try:
+        payload = result.json()
+    except (ValueError, TypeError):
+        return [], '响应不是有效的 JSON'
+
+    # OpenAI: {"data": [{"id": ...}]}; Anthropic: {"data": [{"id": ...}]}；部分网关直接给数组
+    items = payload.get('data') if isinstance(payload, dict) else payload
+    if items is None and isinstance(payload, dict):
+        items = payload.get('models')
+    if not isinstance(items, list):
+        return [], '响应中没有模型列表（data 字段缺失）'
+
+    models = []
+    for item in items:
+        if isinstance(item, dict):
+            mid = str(item.get('id') or item.get('model') or item.get('name') or '').strip()
+        else:
+            mid = str(item).strip()
+        if mid and mid not in models:
+            models.append(mid)
+    if not models:
+        return [], '模型列表为空（网关可能未配置可用模型）'
+    models.sort()
+    return models, ''
+
+
 def resolve_ai_request(ai_config):
     """把一条 AI 配置翻译成一次具体的请求参数。
 
     返回 dict：provider / label / protocol / url / model / headers / payload 构造所需参数 / timeout
     """
     provider = (getattr(ai_config, 'selected_model', '') or '').strip()
-    spec = AI_PROVIDER_SPECS.get(provider)
+    if provider.startswith(CUSTOM_PROVIDER_PREFIX):
+        spec = AI_PROVIDER_SPECS['custom']
+    else:
+        spec = AI_PROVIDER_SPECS.get(provider)
     if not spec:
         raise Exception(f'不支持的AI模型: {provider or "(空)"}')
 
-    model_cfg = None
-    for config_item in (getattr(ai_config, 'model_configs', None) or []):
-        if config_item.model_name == provider:
-            model_cfg = config_item
-            break
+    model_cfg = _find_model_cfg(ai_config, provider)
 
     api_key = (model_cfg.api_key or '').strip() if model_cfg else ''
     api_url = (model_cfg.api_url or '').strip() if model_cfg else ''
@@ -1010,9 +1105,13 @@ def resolve_ai_request(ai_config):
     auth_style = str(extra.get('auth_style') or 'auto').strip().lower() or 'auto'
     headers = build_ai_headers(api_key, protocol, auth_style, extra.get('headers'))
 
+    label = spec.get('label') or 'AI模型'
+    if provider.startswith(CUSTOM_PROVIDER_PREFIX):
+        label = f'自定义中转 · {_strip_custom_prefix(provider)}'
+
     return {
         'provider': provider,
-        'label': spec.get('label') or 'AI模型',
+        'label': label,
         'protocol': protocol,
         'url': url,
         'model': model_name,
@@ -1027,6 +1126,13 @@ def resolve_ai_request(ai_config):
     }
 
 
+def _find_model_cfg(ai_config, provider):
+    for config_item in (getattr(ai_config, 'model_configs', None) or []):
+        if config_item.model_name == provider:
+            return config_item
+    return None
+
+
 def ai_config_ready(ai_config):
     """判断当前选中的模型配置是否具备发起调用的条件。
 
@@ -1036,14 +1142,10 @@ def ai_config_ready(ai_config):
     if not ai_config or not getattr(ai_config, 'selected_model', ''):
         return False
     provider = ai_config.selected_model
-    spec = AI_PROVIDER_SPECS.get(provider)
+    spec = AI_PROVIDER_SPECS.get(provider, AI_PROVIDER_SPECS['custom']) if provider.startswith(CUSTOM_PROVIDER_PREFIX) else AI_PROVIDER_SPECS.get(provider)
     if not spec:
         return False
-    model_cfg = None
-    for config_item in (getattr(ai_config, 'model_configs', None) or []):
-        if config_item.model_name == provider:
-            model_cfg = config_item
-            break
+    model_cfg = _find_model_cfg(ai_config, provider)
     if not model_cfg:
         return False
     if (model_cfg.api_key or '').strip():
@@ -1250,7 +1352,7 @@ def perform_analysis_with_custom_prompt(task_id, ai_config_id, custom_prompt):
         
         # 验证AI配置是否具备调用条件（Ollama / 自定义中转允许不填密钥）
         if not ai_config_ready(ai_config):
-            model_label = AI_MODEL_LABELS.get(ai_config.selected_model, ai_config.selected_model)
+            model_label = _ai_model_label(ai_config.selected_model)
             with progress_lock:
                 analysis_progress[task_id] = {
                     'status': 'error',
@@ -1283,7 +1385,7 @@ def perform_analysis_with_custom_prompt(task_id, ai_config_id, custom_prompt):
         
         # 设置AI调用的超时时间，根据模型类型调整
         # 中转网关与本地模型通常更慢，单独放宽超时
-        if ai_config.selected_model in ('ollama', 'custom'):
+        if ai_config.selected_model == 'ollama' or ai_config.selected_model.startswith(CUSTOM_PROVIDER_PREFIX):
             timeout_seconds = 180
         else:
             timeout_seconds = 120
@@ -1611,7 +1713,7 @@ def generate_report(task_id):
         
         # 验证配置完整性（Ollama / 自定义中转允许不填密钥）
         if not ai_config_ready(ai_config):
-            model_label = AI_MODEL_LABELS.get(ai_config.selected_model, ai_config.selected_model)
+            model_label = _ai_model_label(ai_config.selected_model)
             flash(f'请先完善{model_label} 的 API Key 或 API 地址配置', 'warning')
             return redirect(url_for('profile'))
         
@@ -1652,7 +1754,7 @@ def generate_report(task_id):
             progress_message = "正在使用AI模型分析数据..."
             
             # 设置超时时间
-            if ai_config.selected_model in ('ollama', 'custom'):
+            if ai_config.selected_model == 'ollama' or ai_config.selected_model.startswith(CUSTOM_PROVIDER_PREFIX):
                 timeout_seconds = 180
             else:
                 timeout_seconds = 120
@@ -2624,18 +2726,18 @@ def test_api_key():
         if not model:
             return jsonify({'success': False, 'error': '缺少必要参数'}), 400
 
-        spec = AI_PROVIDER_SPECS.get(model)
+        spec = AI_PROVIDER_SPECS['custom'] if model.startswith(CUSTOM_PROVIDER_PREFIX) else AI_PROVIDER_SPECS.get(model)
         if not spec:
             return jsonify({'success': False, 'error': f'不支持的AI模型: {model}'}), 400
 
         # 自定义中转与 Ollama 必须提供地址；内置服务商必须有密钥（无鉴权网关除外）
-        if model in ('custom', 'ollama') and not api_url:
+        if (model.startswith(CUSTOM_PROVIDER_PREFIX) or model == 'custom' or model == 'ollama') and not api_url:
             return jsonify({'success': False, 'error': '请先填写 API 地址'}), 400
         if not spec.get('auth_optional') and not api_key:
             return jsonify({'success': False, 'error': '请先填写 API Key'}), 400
 
         # 自定义中转把协议/认证方式/请求头一起打包进 extra_settings
-        if model == 'custom':
+        if model.startswith(CUSTOM_PROVIDER_PREFIX) or model == 'custom':
             extra_settings = make_custom_extra_settings(
                 model=model_name,
                 protocol=protocol,
@@ -2672,6 +2774,34 @@ def test_api_key():
 
     except Exception as e:
         logger.error(f"API密钥测试失败: {str(e)}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/ai/models', methods=['POST', 'OPTIONS'])
+@login_required
+def ai_list_models():
+    """从第三方网关拉取可用模型列表，前端用它把「手填模型名」变成下拉选择。"""
+    if request.method == 'OPTIONS':
+        response = make_response()
+        response.headers['Access-Control-Allow-Origin'] = '*'
+        response.headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
+        response.headers['Access-Control-Allow-Headers'] = 'Content-Type'
+        return response
+
+    try:
+        data = request.get_json(silent=True) or {}
+        models, error = fetch_ai_models(
+            api_key=(data.get('api_key') or '').strip(),
+            api_url=(data.get('api_url') or '').strip(),
+            protocol=(data.get('protocol') or AI_PROTOCOL_OPENAI).strip().lower(),
+            auth_style=(data.get('auth_style') or 'auto').strip().lower(),
+            extra_headers=data.get('headers') or '',
+            timeout=15,
+        )
+        if error:
+            return jsonify({'success': False, 'error': error}), 200
+        return jsonify({'success': True, 'models': models, 'count': len(models)}), 200
+    except Exception as e:
+        logger.error(f"模型列表拉取失败: {str(e)}")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/qrcode')
@@ -4112,15 +4242,19 @@ def profile():
 
                 db.query(AIModelConfig).filter_by(ai_config_id=ai_config.id).delete()
 
-                # 自定义（第三方中转）：协议、认证方式、请求头等打包进 extra_settings
-                custom_extra_settings = make_custom_extra_settings(
-                    model=request.form.get('custom_model', ''),
-                    protocol=request.form.get('custom_protocol', AI_PROTOCOL_OPENAI),
-                    auth_style=request.form.get('custom_auth_style', 'auto'),
-                    headers=request.form.get('custom_headers', ''),
-                    max_tokens=request.form.get('custom_max_tokens', ''),
-                    temperature=request.form.get('custom_temperature', ''),
-                )
+                # 自定义（第三方中转）支持多个端点：每张卡片一行，model_name 形如 custom:<名称>。
+                # 前端提交 custom_endpoints = JSON 数组（名称/协议/地址/密钥/模型/认证方式/请求头/参数）。
+                custom_endpoints = []
+                raw_endpoints = request.form.get('custom_endpoints', '')
+                if raw_endpoints:
+                    try:
+                        parsed_list = json.loads(raw_endpoints)
+                        if isinstance(parsed_list, list):
+                            custom_endpoints = [item for item in parsed_list if isinstance(item, dict)]
+                    except (ValueError, TypeError):
+                        flash('自定义中转配置格式有误，已忽略该部分', 'warning')
+
+                custom_keys = normalize_custom_endpoint_names(e.get('name', '') for e in custom_endpoints)
 
                 # 内置服务商同样支持填写「API 地址」把请求导流到中转站，
                 # 留空则使用 AI_PROVIDER_SPECS 中的官方端点。
@@ -4132,13 +4266,31 @@ def profile():
                     ('siliconflow', request.form.get('siliconflow_api_key', ''), request.form.get('siliconflow_api_url', ''), request.form.get('siliconflow_model', 'Qwen/Qwen2.5-72B-Instruct')),
                     ('gitee', request.form.get('gitee_api_key', ''), request.form.get('gitee_api_url', ''), request.form.get('gitee_model', 'DeepSeek-V3')),
                     ('ollama', '', request.form.get('ollama_api_url', 'http://localhost:11434'), request.form.get('ollama_model', 'llama3.2')),
-                    ('custom', request.form.get('custom_api_key', ''), request.form.get('custom_api_url', ''), custom_extra_settings),
                 ]
 
+                # 多个自定义中转端点
+                for idx, ep in enumerate(custom_endpoints[:CUSTOM_ENDPOINT_MAX]):
+                    ep_protocol = (ep.get('protocol') or AI_PROTOCOL_OPENAI).strip().lower()
+                    if ep_protocol not in AI_PROTOCOLS:
+                        ep_protocol = AI_PROTOCOL_OPENAI
+                    ep_extra = make_custom_extra_settings(
+                        model=ep.get('model', ''),
+                        protocol=ep_protocol,
+                        auth_style=ep.get('auth_style', 'auto'),
+                        headers=ep.get('headers', ''),
+                        max_tokens=ep.get('max_tokens', ''),
+                        temperature=ep.get('temperature', ''),
+                    )
+                    model_configs.append((
+                        custom_keys[idx],
+                        ep.get('api_key', ''),
+                        ep.get('api_url', ''),
+                        ep_extra,
+                    ))
+
                 for model_name, api_key, api_url, extra_settings in model_configs:
-                    # 自定义中转即使暂时没有密钥也保存，方便先存地址与模型名
                     has_content = bool(api_key or api_url)
-                    if model_name == 'custom' and parse_extra_settings(extra_settings).get('model'):
+                    if model_name.startswith(CUSTOM_PROVIDER_PREFIX) and parse_extra_settings(extra_settings).get('model'):
                         has_content = True
                     if not has_content:
                         continue
@@ -4255,14 +4407,38 @@ def profile():
             for mc in ai_config.model_configs:
                 model_configs_dict[mc.model_name] = mc
 
-        # 自定义（第三方中转）配置在库里是 JSON，模板里需要拆开渲染
-        custom_extra = {}
+        # 兼容旧数据：库里的 'custom' 单行自动改名为 'custom:默认中转'（读取时迁移，无需手工操作）
         if 'custom' in model_configs_dict:
-            custom_extra = parse_extra_settings(model_configs_dict['custom'].extra_settings)
+            legacy = model_configs_dict.pop('custom')
+            legacy.model_name = CUSTOM_PROVIDER_PREFIX + '默认中转'
+            db.commit()
+            model_configs_dict[legacy.model_name] = legacy
+            # 旧配置里选中的还是 'custom'，同步改指向
+            if ai_config.selected_model == 'custom':
+                ai_config.selected_model = legacy.model_name
+                db.commit()
+
+        # 多个自定义中转端点 -> 模板渲染成卡片
+        custom_endpoints = []
+        for key, mc in model_configs_dict.items():
+            if key.startswith(CUSTOM_PROVIDER_PREFIX):
+                extra = parse_extra_settings(mc.extra_settings)
+                custom_endpoints.append({
+                    'key': key,
+                    'name': _strip_custom_prefix(key),
+                    'api_key': mc.api_key or '',
+                    'api_url': mc.api_url or '',
+                    'protocol': extra.get('protocol', 'openai'),
+                    'model': extra.get('model', ''),
+                    'auth_style': extra.get('auth_style', 'auto'),
+                    'headers': extra.get('headers', ''),
+                    'max_tokens': extra.get('max_tokens', ''),
+                    'temperature': extra.get('temperature', ''),
+                })
 
         qf_config = db.query(QFConfig).first()
 
-        return render_template('profile.html', user=current_user, ai_config=ai_config, model_configs_dict=model_configs_dict, custom_extra=custom_extra, qf_config=qf_config, upload_default_max_size=cfg.DEFAULT_MAX_FILE_SIZE, upload_default_extensions=cfg.DEFAULT_ALLOWED_EXTENSIONS, api_file_upload_enabled=cfg.API_FILE_UPLOAD_ENABLED)
+        return render_template('profile.html', user=current_user, ai_config=ai_config, model_configs_dict=model_configs_dict, custom_endpoints=custom_endpoints, custom_endpoints_json=json.dumps(custom_endpoints, ensure_ascii=False), qf_config=qf_config, upload_default_max_size=cfg.DEFAULT_MAX_FILE_SIZE, upload_default_extensions=cfg.DEFAULT_ALLOWED_EXTENSIONS, api_file_upload_enabled=cfg.API_FILE_UPLOAD_ENABLED)
     finally:
         db.close()
 
