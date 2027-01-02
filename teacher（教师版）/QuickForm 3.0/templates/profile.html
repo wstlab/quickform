@@ -75,6 +75,7 @@
                                             <option value="siliconflow" {% if ai_config and ai_config.selected_model == 'siliconflow' %}selected{% endif %}>硅基流动</option>
                                             <option value="gitee" {% if ai_config and ai_config.selected_model == 'gitee' %}selected{% endif %}>魔力方舟(Gitee AI)</option>
                                             <option value="ollama" {% if ai_config and ai_config.selected_model == 'ollama' %}selected{% endif %}>Ollama (本地)</option>
+                                            {% for ep in custom_endpoints %}<option value="{{ ep.key }}" {% if ai_config and ai_config.selected_model == ep.key %}selected{% endif %}>{{ _('自定义中转') }} · {{ ep.name }}</option>{% endfor %}
                                         </select>
                                     </div>
                                     
@@ -95,7 +96,15 @@
                                             <input type="password" class="form-control api-key-input" id="deepseek_api_key" name="deepseek_api_key" value="{{ model_configs_dict['deepseek'].api_key if model_configs_dict.get('deepseek') else '' }}" style="border: 1px solid #d1d5db; border-radius: 6px; padding: 0.625rem 0.875rem;">
                                             <small class="form-text text-muted" style="color: #6b7280;">{{ _('请输入您的DeepSeek API密钥') }}</small>
                                         </div>
-                                        <button type="button" class="btn btn-info mt-2 test-api-key" data-model="deepseek" data-api-key-field="deepseek_api_key" style="font-weight: 500; background-color: #c9ab84; border: none; border-radius: 6px; padding: 0.625rem 1.5rem;">{{ _('测试API密钥') }}</button>
+                                        <details style="margin-top: 0.75rem;">
+                                            <summary style="cursor: pointer; color: #2563eb; font-size: 0.875rem;">{{ _('高级：自定义 API 地址（第三方中转时填写）') }}</summary>
+                                            <div class="form-group" style="margin-top: 0.75rem;">
+                                                <label for="deepseek_api_url" style="font-weight: 600; color: #111827;">{{ _('API 地址') }}</label>
+                                                <input type="text" class="form-control" id="deepseek_api_url" name="deepseek_api_url" value="{{ model_configs_dict['deepseek'].api_url if model_configs_dict.get('deepseek') else '' }}" placeholder="https://api.deepseek.com/v1/chat/completions" style="border: 1px solid #d1d5db; border-radius: 6px; padding: 0.625rem 0.875rem;">
+                                                <small class="form-text text-muted" style="color: #6b7280;">{{ _('留空使用官方地址；走 MagPie / NewAPI 等中转时填其 OpenAI 兼容地址，如 https://your-gateway.com/v1') }}</small>
+                                            </div>
+                                        </details>
+                                        <button type="button" class="btn btn-info mt-2 test-api-key" data-model="deepseek" data-api-url-field="deepseek_api_url" data-api-key-field="deepseek_api_key" style="font-weight: 500; background-color: #c9ab84; border: none; border-radius: 6px; padding: 0.625rem 1.5rem;">{{ _('测试API密钥') }}</button>
                                     </div>
 
                                     <div id="doubao_config" class="model-config">
@@ -104,7 +113,15 @@
                                             <label for="doubao_api_key" style="font-weight: 600; color: #111827;">{{ _('API Key') }}</label>
                                             <input type="password" class="form-control api-key-input" id="doubao_api_key" name="doubao_api_key" value="{{ model_configs_dict['doubao'].api_key if model_configs_dict.get('doubao') else '' }}" style="border: 1px solid #d1d5db; border-radius: 6px; padding: 0.625rem 0.875rem;">
                                         </div>
-                                        <button type="button" class="btn btn-info mt-2 test-api-key" data-model="doubao" data-api-key-field="doubao_api_key" style="font-weight: 500; background-color: #c9ab84; border: none; border-radius: 6px; padding: 0.625rem 1.5rem;">{{ _('测试API密钥') }}</button>
+                                        <details style="margin-top: 0.75rem;">
+                                            <summary style="cursor: pointer; color: #2563eb; font-size: 0.875rem;">{{ _('高级：自定义 API 地址（第三方中转时填写）') }}</summary>
+                                            <div class="form-group" style="margin-top: 0.75rem;">
+                                                <label for="doubao_api_url" style="font-weight: 600; color: #111827;">{{ _('API 地址') }}</label>
+                                                <input type="text" class="form-control" id="doubao_api_url" name="doubao_api_url" value="{{ model_configs_dict['doubao'].api_url if model_configs_dict.get('doubao') else '' }}" placeholder="https://ark.cn-beijing.volces.com/api/v3" style="border: 1px solid #d1d5db; border-radius: 6px; padding: 0.625rem 0.875rem;">
+                                                <small class="form-text text-muted" style="color: #6b7280;">{{ _('留空使用官方地址；走 MagPie / NewAPI 等中转时填其 OpenAI 兼容地址，如 https://your-gateway.com/v1') }}</small>
+                                            </div>
+                                        </details>
+                                        <button type="button" class="btn btn-info mt-2 test-api-key" data-model="doubao" data-api-url-field="doubao_api_url" data-api-key-field="doubao_api_key" style="font-weight: 500; background-color: #c9ab84; border: none; border-radius: 6px; padding: 0.625rem 1.5rem;">{{ _('测试API密钥') }}</button>
                                     </div>
 
                                     <div id="qwen_config" class="model-config">
@@ -114,7 +131,15 @@
                                             <input type="password" class="form-control api-key-input" id="qwen_api_key" name="qwen_api_key" value="{{ model_configs_dict['qwen'].api_key if model_configs_dict.get('qwen') else '' }}" style="border: 1px solid #d1d5db; border-radius: 6px; padding: 0.625rem 0.875rem;">
                                             <small class="form-text text-muted" style="color: #6b7280;">{{ _('请输入您的阿里云百炼 API密钥') }}</small>
                                         </div>
-                                        <button type="button" class="btn btn-info mt-2 test-api-key" data-model="qwen" data-api-key-field="qwen_api_key" style="font-weight: 500; background-color: #c9ab84; border: none; border-radius: 6px; padding: 0.625rem 1.5rem;">{{ _('测试API密钥') }}</button>
+                                        <details style="margin-top: 0.75rem;">
+                                            <summary style="cursor: pointer; color: #2563eb; font-size: 0.875rem;">{{ _('高级：自定义 API 地址（第三方中转时填写）') }}</summary>
+                                            <div class="form-group" style="margin-top: 0.75rem;">
+                                                <label for="qwen_api_url" style="font-weight: 600; color: #111827;">{{ _('API 地址') }}</label>
+                                                <input type="text" class="form-control" id="qwen_api_url" name="qwen_api_url" value="{{ model_configs_dict['qwen'].api_url if model_configs_dict.get('qwen') else '' }}" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" style="border: 1px solid #d1d5db; border-radius: 6px; padding: 0.625rem 0.875rem;">
+                                                <small class="form-text text-muted" style="color: #6b7280;">{{ _('留空使用官方地址；走 MagPie / NewAPI 等中转时填其 OpenAI 兼容地址，如 https://your-gateway.com/v1') }}</small>
+                                            </div>
+                                        </details>
+                                        <button type="button" class="btn btn-info mt-2 test-api-key" data-model="qwen" data-api-url-field="qwen_api_url" data-api-key-field="qwen_api_key" style="font-weight: 500; background-color: #c9ab84; border: none; border-radius: 6px; padding: 0.625rem 1.5rem;">{{ _('测试API密钥') }}</button>
                                     </div>
 
                                     <div id="glm_config" class="model-config">
@@ -124,7 +149,15 @@
                                             <input type="password" class="form-control api-key-input" id="glm_api_key" name="glm_api_key" value="{{ model_configs_dict['glm'].api_key if model_configs_dict.get('glm') else '' }}" style="border: 1px solid #d1d5db; border-radius: 6px; padding: 0.625rem 0.875rem;">
                                             <small class="form-text text-muted" style="color: #6b7280;">{{ _('请输入您的智谱清言 API密钥') }}</small>
                                         </div>
-                                        <button type="button" class="btn btn-info mt-2 test-api-key" data-model="glm" data-api-key-field="glm_api_key" style="font-weight: 500; background-color: #c9ab84; border: none; border-radius: 6px; padding: 0.625rem 1.5rem;">{{ _('测试API密钥') }}</button>
+                                        <details style="margin-top: 0.75rem;">
+                                            <summary style="cursor: pointer; color: #2563eb; font-size: 0.875rem;">{{ _('高级：自定义 API 地址（第三方中转时填写）') }}</summary>
+                                            <div class="form-group" style="margin-top: 0.75rem;">
+                                                <label for="glm_api_url" style="font-weight: 600; color: #111827;">{{ _('API 地址') }}</label>
+                                                <input type="text" class="form-control" id="glm_api_url" name="glm_api_url" value="{{ model_configs_dict['glm'].api_url if model_configs_dict.get('glm') else '' }}" placeholder="https://open.bigmodel.cn/api/paas/v4" style="border: 1px solid #d1d5db; border-radius: 6px; padding: 0.625rem 0.875rem;">
+                                                <small class="form-text text-muted" style="color: #6b7280;">{{ _('留空使用官方地址；走 MagPie / NewAPI 等中转时填其 OpenAI 兼容地址，如 https://your-gateway.com/v1') }}</small>
+                                            </div>
+                                        </details>
+                                        <button type="button" class="btn btn-info mt-2 test-api-key" data-model="glm" data-api-url-field="glm_api_url" data-api-key-field="glm_api_key" style="font-weight: 500; background-color: #c9ab84; border: none; border-radius: 6px; padding: 0.625rem 1.5rem;">{{ _('测试API密钥') }}</button>
                                     </div>
 
                                     <div id="siliconflow_config" class="model-config">
@@ -139,7 +172,15 @@
                                             <input type="text" class="form-control" id="siliconflow_model" name="siliconflow_model" value="{{ model_configs_dict['siliconflow'].extra_settings if model_configs_dict.get('siliconflow') else 'Qwen/Qwen2.5-72B-Instruct' }}" placeholder="Qwen/Qwen2.5-72B-Instruct" style="border: 1px solid #d1d5db; border-radius: 6px; padding: 0.625rem 0.875rem;">
                                             <small class="form-text text-muted" style="color: #6b7280;">{{ _('请输入要使用的模型名称，如：Qwen/Qwen2.5-72B-Instruct、Qwen/QwQ-32B 等') }}</small>
                                         </div>
-                                        <button type="button" class="btn btn-info mt-2 test-api-key" data-model="siliconflow" data-api-key-field="siliconflow_api_key" data-model-field="siliconflow_model" style="font-weight: 500; background-color: #c9ab84; border: none; border-radius: 6px; padding: 0.625rem 1.5rem;">{{ _('测试API密钥') }}</button>
+                                        <details style="margin-top: 0.75rem;">
+                                            <summary style="cursor: pointer; color: #2563eb; font-size: 0.875rem;">{{ _('高级：自定义 API 地址（第三方中转时填写）') }}</summary>
+                                            <div class="form-group" style="margin-top: 0.75rem;">
+                                                <label for="siliconflow_api_url" style="font-weight: 600; color: #111827;">{{ _('API 地址') }}</label>
+                                                <input type="text" class="form-control" id="siliconflow_api_url" name="siliconflow_api_url" value="{{ model_configs_dict['siliconflow'].api_url if model_configs_dict.get('siliconflow') else '' }}" placeholder="https://api.siliconflow.cn/v1" style="border: 1px solid #d1d5db; border-radius: 6px; padding: 0.625rem 0.875rem;">
+                                                <small class="form-text text-muted" style="color: #6b7280;">{{ _('留空使用官方地址；走 MagPie / NewAPI 等中转时填其 OpenAI 兼容地址，如 https://your-gateway.com/v1') }}</small>
+                                            </div>
+                                        </details>
+                                        <button type="button" class="btn btn-info mt-2 test-api-key" data-model="siliconflow" data-api-url-field="siliconflow_api_url" data-api-key-field="siliconflow_api_key" data-model-field="siliconflow_model" style="font-weight: 500; background-color: #c9ab84; border: none; border-radius: 6px; padding: 0.625rem 1.5rem;">{{ _('测试API密钥') }}</button>
                                     </div>
 
                                     <div id="gitee_config" class="model-config">
@@ -154,7 +195,15 @@
                                             <input type="text" class="form-control" id="gitee_model" name="gitee_model" value="{{ model_configs_dict['gitee'].extra_settings if model_configs_dict.get('gitee') else 'DeepSeek-V3' }}" placeholder="DeepSeek-V3" style="border: 1px solid #d1d5db; border-radius: 6px; padding: 0.625rem 0.875rem;">
                                             <small class="form-text text-muted" style="color: #6b7280;">{{ _('在 Gitee AI 模型广场 选择模型后，点击调用获取模型标识。常用：DeepSeek-V3、Qwen2.5-72B-Instruct 等') }}</small>
                                         </div>
-                                        <button type="button" class="btn btn-info mt-2 test-api-key" data-model="gitee" data-api-key-field="gitee_api_key" data-model-field="gitee_model" style="font-weight: 500; background-color: #c9ab84; border: none; border-radius: 6px; padding: 0.625rem 1.5rem;">{{ _('测试访问令牌') }}</button>
+                                        <details style="margin-top: 0.75rem;">
+                                            <summary style="cursor: pointer; color: #2563eb; font-size: 0.875rem;">{{ _('高级：自定义 API 地址（第三方中转时填写）') }}</summary>
+                                            <div class="form-group" style="margin-top: 0.75rem;">
+                                                <label for="gitee_api_url" style="font-weight: 600; color: #111827;">{{ _('API 地址') }}</label>
+                                                <input type="text" class="form-control" id="gitee_api_url" name="gitee_api_url" value="{{ model_configs_dict['gitee'].api_url if model_configs_dict.get('gitee') else '' }}" placeholder="https://ai.gitee.com/v1" style="border: 1px solid #d1d5db; border-radius: 6px; padding: 0.625rem 0.875rem;">
+                                                <small class="form-text text-muted" style="color: #6b7280;">{{ _('留空使用官方地址；走 MagPie / NewAPI 等中转时填其 OpenAI 兼容地址，如 https://your-gateway.com/v1') }}</small>
+                                            </div>
+                                        </details>
+                                        <button type="button" class="btn btn-info mt-2 test-api-key" data-model="gitee" data-api-url-field="gitee_api_url" data-api-key-field="gitee_api_key" data-model-field="gitee_model" style="font-weight: 500; background-color: #c9ab84; border: none; border-radius: 6px; padding: 0.625rem 1.5rem;">{{ _('测试访问令牌') }}</button>
                                     </div>
 
                                     <div id="ollama_config" class="model-config">
@@ -172,6 +221,15 @@
                                         <button type="button" class="btn btn-info mt-2 test-api-key" data-model="ollama" data-api-url-field="ollama_api_url" data-model-field="ollama_model" style="font-weight: 500; background-color: #c9ab84; border: none; border-radius: 6px; padding: 0.625rem 1.5rem;">{{ _('测试连接') }}</button>
                                     </div>
 
+                                    <div id="custom_config" class="model-config">
+                                        <h5 class="mt-4 mb-3" style="color: #111827; font-weight: 600;">{{ _('自定义中转端点（OpenAI / Anthropic 兼容）') }}</h5>
+                                        <div class="alert" style="background-color: #f0f7ff; border: 1px solid #cfe3fb; border-radius: 8px; padding: 0.75rem 1rem; color: #1f3d5c; font-size: 0.875rem;">
+                                            {{ _('可同时添加多个中转站（MagPie 网关、NewAPI、one-api、自建 LiteLLM 等）。每张卡片填好地址与密钥后点「获取模型列表」，即可从下拉框选模型，无需手动填写；上方的模型选择框会随之更新。') }}
+                                        </div>
+                                        <div id="custom_cards"></div>
+                                        <button type="button" id="add_custom_card" class="btn mt-2" style="font-weight: 500; background-color: #10b981; color: white; border: none; border-radius: 6px; padding: 0.625rem 1.5rem;">＋ {{ _('添加第三方中转') }}</button>
+                                        <input type="hidden" id="custom_endpoints_input" name="custom_endpoints" value="">
+                                    </div>
                                     <button type="submit" class="btn btn-success mt-4" style="font-weight: 500; background-color: #10b981; border: none; border-radius: 6px; padding: 0.625rem 1.5rem;">{{ _('保存配置') }}</button>
                                     
                                     <div class="alert alert-secondary mt-4" style="border-radius: 8px; background-color: #fef9ef; border: 1px solid #e5e7eb;">
@@ -362,6 +420,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script type="application/json" id="custom_endpoints_json_data">{{ custom_endpoints_json | safe }}</script>
 <script>
     var i18nTesting = "{{ _('测试中...') }}";
     var i18nConnSuccessTasks = "{{ _('连接成功！找到') }}";
@@ -426,6 +485,11 @@
             text: '本地运行 Ollama，默认地址 http://localhost:11434',
             linkText: 'Ollama 官方文档',
             linkUrl: 'https://ollama.com/docs'
+        },
+        custom: {
+            text: 'OpenAI 兼容: {地址}/v1/chat/completions ｜ Anthropic 兼容: {地址}/v1/messages',
+            linkText: 'MagPie 网关 / NewAPI 等中转站均按此规则填写地址',
+            linkUrl: 'https://docs.newapi.pro/'
         }
     };
 
@@ -433,7 +497,7 @@
         const helpDiv = document.getElementById('model_help');
         const helpText = document.getElementById('model_help_text');
         const helpLink = document.getElementById('model_help_link');
-        const info = modelHelpInfo[model];
+        const info = model.startsWith('custom:') ? modelHelpInfo['custom'] : modelHelpInfo[model];
         if (info) {
             helpDiv.style.display = 'block';
             helpText.textContent = info.text;
@@ -445,28 +509,24 @@
     }
 
     // 根据选择的模型显示对应的配置项
-    document.getElementById('selected_model').addEventListener('change', function() {
-        const model = this.value;
-        document.getElementById('deepseek_config').style.display = model === 'deepseek' ? 'block' : 'none';
-        document.getElementById('doubao_config').style.display = model === 'doubao' ? 'block' : 'none';
-        document.getElementById('qwen_config').style.display = model === 'qwen' ? 'block' : 'none';
-        document.getElementById('glm_config').style.display = model === 'glm' ? 'block' : 'none';
-        document.getElementById('siliconflow_config').style.display = model === 'siliconflow' ? 'block' : 'none';
-        document.getElementById('gitee_config').style.display = model === 'gitee' ? 'block' : 'none';
-        document.getElementById('ollama_config').style.display = model === 'ollama' ? 'block' : 'none';
+    const modelConfigIds = ['deepseek', 'doubao', 'qwen', 'glm', 'siliconflow', 'gitee', 'ollama', 'custom'];
+    function toggleModelConfig(model) {
+        modelConfigIds.forEach(id => {
+            const el = document.getElementById(id + '_config');
+            if (el) {
+                el.style.display = model === id ? 'block' : 'none';
+            }
+        });
         updateModelHelp(model);
+    }
+
+    document.getElementById('selected_model').addEventListener('change', function() {
+        toggleModelConfig(this.value);
     });
 
     // 初始化显示
     const selectedModel = document.getElementById('selected_model').value;
-    document.getElementById('deepseek_config').style.display = selectedModel === 'deepseek' ? 'block' : 'none';
-    document.getElementById('doubao_config').style.display = selectedModel === 'doubao' ? 'block' : 'none';
-    document.getElementById('qwen_config').style.display = selectedModel === 'qwen' ? 'block' : 'none';
-    document.getElementById('glm_config').style.display = selectedModel === 'glm' ? 'block' : 'none';
-    document.getElementById('siliconflow_config').style.display = selectedModel === 'siliconflow' ? 'block' : 'none';
-    document.getElementById('gitee_config').style.display = selectedModel === 'gitee' ? 'block' : 'none';
-    document.getElementById('ollama_config').style.display = selectedModel === 'ollama' ? 'block' : 'none';
-    updateModelHelp(selectedModel);
+    toggleModelConfig(selectedModel);
     
     // API文件上传开关控制
     function toggleUploadSettings() {
@@ -490,22 +550,57 @@
             const apiKeyField = this.getAttribute('data-api-key-field');
             const apiUrlField = this.getAttribute('data-api-url-field');
             const modelField = this.getAttribute('data-model-field');
+            const protocolField = this.getAttribute('data-protocol-field');
+            const authStyleField = this.getAttribute('data-auth-style-field');
+            const headersField = this.getAttribute('data-headers-field');
+            const maxTokensField = this.getAttribute('data-max-tokens-field');
+            const temperatureField = this.getAttribute('data-temperature-field');
 
             let apiKey = '';
             let apiUrl = '';
             let modelName = '';
+            let protocol = 'openai';
+            let authStyle = 'auto';
+            let extraHeaders = '';
+            let maxTokens = '';
+            let temperature = '';
 
             if (apiKeyField) {
                 apiKey = document.getElementById(apiKeyField).value;
             }
             if (apiUrlField) {
-                apiUrl = document.getElementById(apiUrlField).value;
+                apiUrl = document.getElementById(apiUrlField).value.trim();
             }
             if (modelField) {
                 modelName = document.getElementById(modelField).value;
             }
+            if (protocolField) {
+                protocol = document.getElementById(protocolField).value;
+            }
+            if (authStyleField) {
+                authStyle = document.getElementById(authStyleField).value;
+            }
+            if (headersField) {
+                extraHeaders = document.getElementById(headersField).value;
+            }
+            if (maxTokensField) {
+                maxTokens = document.getElementById(maxTokensField).value;
+            }
+            if (temperatureField) {
+                temperature = document.getElementById(temperatureField).value;
+            }
 
-            if (model === 'ollama') {
+            // 自定义中转：地址必填，密钥可空（自建无鉴权网关）
+            if (model === 'custom') {
+                if (!apiUrl) {
+                    alert('请先填写中转站的 API 地址');
+                    return;
+                }
+                if (!modelName) {
+                    alert('请先填写模型名称');
+                    return;
+                }
+            } else if (model === 'ollama') {
                 if (!apiUrl) {
                     alert('请先输入Ollama API地址');
                     return;
@@ -531,19 +626,24 @@
                         model: model,
                         api_key: apiKey,
                         api_url: apiUrl,
-                        model_name: modelName
+                        model_name: modelName,
+                        protocol: protocol,
+                        auth_style: authStyle,
+                        headers: extraHeaders,
+                        max_tokens: maxTokens,
+                        temperature: temperature
                     })
                 });
 
                 const result = await response.json();
 
                 if (result.success) {
-                    const saveConfirm = confirm(model === 'ollama' ? '{{ _("Ollama连接成功，是否保存当前配置？") }}' : '{{ _("API密钥测试成功，是否保存当前配置？") }}');
+                    const saveConfirm = confirm((model === 'ollama' || model === 'custom') ? '{{ _("连接成功，是否保存当前配置？") }}' : '{{ _("API密钥测试成功，是否保存当前配置？") }}');
                     if (saveConfirm) {
                         document.getElementById('aiConfigForm').submit();
                     }
                 } else {
-                    alert(model === 'ollama' ? 'Ollama连接失败: ' + result.error : 'API密钥测试失败: ' + result.error);
+                    alert((model === 'ollama' || model === 'custom') ? '连接失败: ' + result.error : 'API密钥测试失败: ' + result.error);
                 }
             } catch (error) {
                 alert('测试过程中发生错误: ' + error.message);
@@ -745,4 +845,5 @@
         }
     });
 </script>
+<script src="{{ url_for('static', filename='js/ai-endpoints.js') }}"></script>
 {% endblock %}
