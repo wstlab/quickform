@@ -3,3 +3,10 @@
 
 # 本地密钥和密码，禁止提交（.env.example 模板仍保留）
 .env
+
+# 首次运行自动生成的会话密钥（不要提交）
+.secret_key
+
+# SQLite WAL 运行时副文件
+*.db-shm
+*.db-wal

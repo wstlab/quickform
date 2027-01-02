@@ -119,8 +119,8 @@ var clearConfirmMsg = "{{ _('确定要清空该任务的全部提交数据吗？
 var clearFailedMsg = "{{ _('清空失败') }}";
 function deleteAllData() {
     if (!confirm(clearConfirmMsg)) return;
-    fetch("{{ url_for('clear_all_submissions', task_id=task.id) }}?_=" + Date.now(), {
-        method: 'GET',
+    fetch("{{ url_for('clear_all_submissions', task_id=task.id) }}", {
+        method: 'POST',
         headers: { 'X-Requested-With': 'XMLHttpRequest' },
         cache: 'no-store'
     })
